@@ -7,6 +7,9 @@
 官方机型原文、U-Boot 章节及与锁定源码的差异核对见 [官方文档快照](docs/reference/openwrt/README.md)。
 家庭嵌入式设备的资源、网络和维护原则见 [`AGENTS.md`](AGENTS.md)。
 
+常用入口：[构建固件](#github-actions-构建) · [首次启动](#首次启动与无网线初始化) ·
+[配置代理](#启用代理) · [设备验收](#设备验收清单)。
+
 ## 版本与依赖
 
 采用“官方正式稳定版 + 维护者软件包 + 精确提交锁定”，不追随开发快照。
@@ -37,9 +40,9 @@ Gandi 的 API key 后端未擅自改为 PAT 后端；升级固件不会自动迁
 
 该机型为 [512 MiB RAM、128 MiB NAND](https://openwrt.org/toh/hwdata/xiaomi/xiaomi_redmi_ax6000)，
 但 stock rootfs 仅使用 80 MiB `ubi`，不能将总闪存都算作可安装空间。
-用户明确选择：**保留原代理核心与 MosDNS，只加 nlbwmon，本轮不加入 AdGuard Home**。
+当前固件保留现有代理核心与 MosDNS，并使用 nlbwmon 统计流量。
 
-以下来自上一轮真实镜像及同版本官方插件的资源预检。除 nlbwmon 为整包安装大小外，
+以下来自既有镜像及同版本官方软件包的资源预检。除 nlbwmon 为整包安装大小外，
 安装列是主要可执行文件大小；XZ 列为同 256 KiB 块大小的单文件 SquashFS 测量，不等于最终镜像增量。
 
 | 组件 | 安装大小 | 单文件 XZ 测量 | 轻负载 RSS 快照 |
@@ -49,11 +52,7 @@ Gandi 的 API key 后端未擅自改为 PAT 后端；升级固件不会自动迁
 | V2Ray core | 35.09 MiB | 9.48 MiB | 未启动 |
 | Hysteria | 21.13 MiB | 5.93 MiB | 未启动 |
 | MosDNS | 15.09 MiB | 4.37 MiB | 87.21 MiB |
-| nlbwmon | 46 KiB | 未单独拆分，见本轮整镜像增量 | 0.95 MiB |
-| AdGuard Home（本轮不打包） | 32.49 MiB | 8.43 MiB | 未启动 |
-
-AdGuard Home 还需要过滤库、查询日志、缓存和运行内存；按当前体积预算，无法在加入后维持数据预留目标。
-它还需与 dnsmasq/MosDNS 明确串联，避免争抢 DNS 53 端口；本轮不硬塞，也不擅自删掉用户保留的核心。
+| nlbwmon | 46 KiB | 未单独测量 | 0.95 MiB |
 
 RSS 测量在 512 MiB 限制的隔离容器中进行，MosDNS 已加载实际规则，Xray 手动运行真实生成的分流配置，
 nlbwmon 已统计一次实际转发流量。**这不是整机、满库、满并发或无线/PPE 工作时的 RAM 峰值。**
@@ -206,7 +205,8 @@ MosDNS 启用并监听 `127.0.0.1:5335`，保留 pipeline 和 geosite 广告过�
 PassWall 2 使用 `remote_dns_protocol=udp`、`remote_dns=127.0.0.1:5335`、
 **`remote_dns_detour=direct`**：这是访问路由器本机的 MosDNS，不能把该回环地址经代理送到远端服务器。
 直连 DNS 保留上游自动选择，与远程 DNS 是两项独立设置。
-PassWall 2 未启用时系统仍使用普通 DNS，普通客户端查询不会自动经过 MosDNS 广告过滤。
+**过滤只覆盖送到 MosDNS 的 DNS 查询，不是全局 LAN 广告过滤。**
+PassWall 2 未启用时系统仍使用普通 DNS，不会自动把客户端查询送到 MosDNS。
 
 ### 其他配置冲突检查
 
@@ -238,7 +238,7 @@ PassWall 2 未启用时系统仍使用普通 DNS，普通客户端查询不会�
   旧 PassWall 节点资料保留供手动迁移，不自动转换、启用或删除。不要恢复旧 feeds / 独立 Argon 插件。
   升级前备份并准备与 stock 分区匹配的恢复手段，旧备份不能替代新默认值验收。
 
-## 本轮访问修复与双布局交付
+## 访问修复与双布局交付（2026-10-24）
 
 - 将裸 LAN IP 改为明确的 `/24`，删除可能残留的错误掩码并明确 DHCP 服务。
 - Dropbear 默认启用、LAN 22；ttyd 默认启用、LAN 7681、root 自动登录，均检查必要 UCI 提交与开机启用失败。
@@ -280,7 +280,7 @@ PassWall 2 未启用时系统仍使用普通 DNS，普通客户端查询不会�
 未连接或刷写路由器；无线、WAN、PPE、UBIFS 实际余量、峰值 RAM、长期稳定性、BL2/FIP 写入和 TFTP 救砖仍须真机验收。
 迁移脚本的离线测试不等于已经在 NAND 上验证写入或回滚。下方链接和旧镜像数据为历史记录。
 
-本轮 stock SHA-256：`86c9f2448a6376b00ebbaf118509e50edade0003cbce2f850791cba587a5039f`。
+当次 stock SHA-256：`86c9f2448a6376b00ebbaf118509e50edade0003cbce2f850791cba587a5039f`。
 ubootmod SHA-256：`1765829f01bd47360c63ee0ffed453fb605c57201067f49868c33200fbf6b8ee`。
 
 ## 历史验证记录
@@ -288,11 +288,11 @@ ubootmod SHA-256：`1765829f01bd47360c63ee0ffed453fb605c57201067f49868c33200fbf6
 本次修改针对已复现的构建/配置错误与升级兼容性。此前使用中的未知现象没有日志或实机证据，
 不能据此声称找到根因或“稳定性已修复”。
 
-### 上一轮：家庭资源约束、腾讯公网 NTP、nlbwmon
+### 家庭资源约束、腾讯公网 NTP、nlbwmon（2026-10-23）
 
-- 已新增 `AGENTS.md`；按用户选择保留原代理核心与 MosDNS，只增加 nlbwmon，不打包 AdGuard Home。
+- 保留原代理核心与 MosDNS，新增 nlbwmon，并补充项目维护与资源验收原则。
 - shell 语法、ShellCheck、actionlint、真实 Linux feeds/defconfig 和工作流原样依赖检查已通过；
-  实际 manifest 包含 nlbwmon、官方 LuCI/中文包，不含旧 PassWall 或 AdGuard Home。
+  实际 manifest 包含 nlbwmon、官方 LuCI/中文包，不含旧 PassWall。
   锁定 feeds 中未选中 WeeChat 的递归依赖诊断和 Prosody 缺失依赖警告仍存在，未通过隐藏警告冒充修复。
 - [完整 stock 构建 #39947267273](https://github.com/Zander-1024/Redmi-AX6000-Openwrt/actions/runs/39947267273)
   已通过，并公开 [本轮固件 Release](https://github.com/Zander-1024/Redmi-AX6000-Openwrt/releases/tag/ax6000-passwall2-v25.12.6-20261023T130538Z-39947267273-1)。
