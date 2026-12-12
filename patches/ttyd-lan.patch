@@ -1,0 +1,29 @@
+--- a/etc/init.d/ttyd
++++ b/etc/init.d/ttyd
+@@ -44,13 +44,14 @@
+ 	[ "$enable" = 0 ] && return 1
+ 	[ -z "$command" ] && return 1
+ 
+-	[ "${interface::1}" = @ ] && {
+-		interface=$(
+-			. /lib/functions/network.sh
+-			network_get_device device "${interface:1}"
+-			echo -n "$device"
+-		)
+-	}
++	# AX6000 grants a root shell. Never omit -i if LAN is unavailable.
++	local lan_address
++	[ "$interface" = @lan ] || return 1
++	. /lib/functions/network.sh || return 1
++	network_is_up lan || return 1
++	network_get_device interface lan || return 1
++	[ -n "$interface" ] || return 1
++	network_get_ipaddr lan_address lan || return 1
+ 
+ 	[ "$url_arg" = 0 ] && url_arg=""
+ 	[ "$readonly" = 0 ] && readonly="-W"
+@@ -100,3 +101,4 @@
+ service_triggers() {
+ 	procd_add_reload_trigger "$NAME"
++	procd_add_interface_trigger "interface.*" lan /etc/init.d/ttyd reload
+ }

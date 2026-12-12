@@ -11,7 +11,7 @@ set_options() {
     local assignment
     for assignment in "$@"; do
         uci set "$assignment" || {
-            echo "zzz-custom: cannot set $assignment" >&2
+            echo "90-ax6000-access: cannot set ${assignment%%=*}" >&2
             return 1
         }
     done
@@ -94,32 +94,35 @@ for server in ntp.tencent.com ntp1.tencent.com ntp2.tencent.com; do
 done
 uci commit system || exit 1
 config_load wireless || exit 1
-aps_2g=
-aps_5g=
+ap_2g=
+ap_5g=
 
-# Collect APs by their device's band, never by section order. config_foreach
-# does not aggregate callback failures, so validate both bands before writing.
+# Only configure the primary LAN AP on each band. Prefer the device's generated
+# default section, leaving guest, IoT, station and additional LAN SSIDs alone.
 # shellcheck disable=SC2329 # Invoked indirectly by config_foreach.
 collect_ap() {
-    local section="$1" device mode band
+    local section="$1" device mode band network
     config_get mode "$section" mode
     [ "$mode" = ap ] || return 0
+    config_get network "$section" network
+    [ "$network" = lan ] || return 0
     config_get device "$section" device
+    [ -n "$device" ] || return 0
     config_get band "$device" band
     case "$band" in
-        2g) aps_2g="${aps_2g:+$aps_2g }$section" ;;
-        5g) aps_5g="${aps_5g:+$aps_5g }$section" ;;
+        2g) [ -n "$ap_2g" ] && [ "$section" != "default_$device" ] || ap_2g=$section ;;
+        5g) [ -n "$ap_5g" ] && [ "$section" != "default_$device" ] || ap_5g=$section ;;
     esac
 }
 config_foreach collect_ap wifi-iface
-[ -n "$aps_2g" ] && [ -n "$aps_5g" ] || {
-    echo 'zzz-custom: need both 2.4 GHz and 5 GHz AP sections; retry next boot' >&2
+[ -n "$ap_2g" ] && [ -n "$ap_5g" ] || {
+    echo '90-ax6000-access: need LAN APs on both bands; retry next boot' >&2
     exit 1
 }
 
 # Configure each related AP; return nonzero if any required setting fails.
 configure_ap() {
-    local section="$1" device band ssid
+    local section="$1" device band ssid encryption key
     config_get device "$section" device
     config_get band "$device" band
     case "$band" in
@@ -127,8 +130,19 @@ configure_ap() {
         5g) ssid=Openwrt5G ;;
         *) return 1 ;;
     esac
-    # 用户为局域网、无网线首次初始化便利明确保留固定密码 12345678。
-    # 后续维护不得擅自关闭无线或改成依赖有线初始化；建议初始化后自行改密。
+    # Keep a valid personal PSK on upgrades and retries. Only a fresh setup
+    # needs the public bootstrap key. Never reuse WEP or RADIUS secrets.
+    config_get encryption "$section" encryption
+    config_get key "$section" key
+    case "$encryption" in
+        psk2|psk2+*|psk-mixed|psk-mixed+*|sae|sae-mixed) ;;
+        *) key= ;;
+    esac
+    if [ "${#key}" = 64 ]; then
+        case "$key" in *[!0-9a-fA-F]*) key= ;; esac
+    elif [ "${#key}" -lt 8 ] || [ "${#key}" -gt 63 ]; then
+        key=
+    fi
     set_options \
         "wireless.$device.disabled=0" \
         "wireless.$device.country=CN" \
@@ -136,7 +150,7 @@ configure_ap() {
         "wireless.$section.disabled=0" \
         "wireless.$section.ssid=$ssid" \
         "wireless.$section.encryption=psk2+ccmp" \
-        "wireless.$section.key=12345678" \
+        "wireless.$section.key=${key:-12345678}" \
         "wireless.$section.ieee80211r=1" \
         "wireless.$section.mobility_domain=1111" \
         "wireless.$section.reassociation_deadline=20000" \
@@ -147,7 +161,7 @@ configure_ap() {
     fi
     return 0
 }
-for ap in $aps_2g $aps_5g; do
+for ap in "$ap_2g" "$ap_5g"; do
     configure_ap "$ap" || exit 1
 done
 uci commit wireless || exit 1

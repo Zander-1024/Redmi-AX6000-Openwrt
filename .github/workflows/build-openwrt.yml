@@ -49,7 +49,7 @@ jobs:
             echo 'Dispatch SHA does not match sources.lock' >&2
             exit 1
           fi
-          grep -E '^[A-Z_]+=' sources.lock >> "$GITHUB_ENV"
+          grep -E '^[A-Z_][A-Z0-9_]*=' sources.lock >> "$GITHUB_ENV"
 
       - name: Initialize Ubuntu build environment
         env:
@@ -64,7 +64,7 @@ jobs:
             python3-setuptools python3-dev libelf-dev rsync swig unzip \
             zlib1g-dev file wget curl ca-certificates subversion time jq \
             squashfs-tools u-boot-tools device-tree-compiler qemu-user-static proot shellcheck \
-            python3-websocket openssh-client bsdextrautils
+            python3-websocket openssh-client bsdextrautils patch
           sudo apt-get clean
           sudo timedatectl set-timezone "$TZ"
           sudo mkdir -p /workdir
@@ -134,13 +134,12 @@ jobs:
         if: success() && steps.compile.outputs.status == 'success' && steps.organize.outputs.status == 'success' && env.UPLOAD_RELEASE == 'true'
         run: |
           echo "release_tag=ax6000-passwall2-${OPENWRT_REF}-$(date -u +%Y%m%dT%H%M%SZ)-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" >> "$GITHUB_OUTPUT"
-          printf 'OpenWrt %s with PassWall 2, Redmi AX6000 stock and official OpenWrt U-Boot layouts. See migration-and-recovery.md before changing layouts.\n\nSource: %s\nConfiguration: %s\n\nArchives include sources.lock, build-sources.json, final.config, manifest, capacity.json and SHA256SUMS. The migration archive includes a separate small recovery image and bootloader files. Never cross-flash stock and ubootmod sysupgrade images. Hardware acceptance is separate from compilation.\n' \
-            "$OPENWRT_REF" "$OPENWRT_COMMIT" "$GITHUB_SHA" > release.txt
+          python3 scripts/release-notes.py firmware | tee release.txt >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload firmware to draft release
         id: release
         if: success() && steps.compile.outputs.status == 'success' && steps.organize.outputs.status == 'success' && steps.tag.outputs.release_tag != ''
-        uses: softprops/action-gh-release@efb35369e0ad2afab669f228072c1b0d510eae64 # v3.0.3
+        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
         with:
           tag_name: ${{ steps.tag.outputs.release_tag }}
           target_commitish: ${{ github.sha }}

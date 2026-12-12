@@ -7,11 +7,14 @@ import hashlib
 import json
 import os
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REPO / 'scripts'))
+from firmware import FACTORY_LIMIT, MIB, PEB, ubootmod_budget
 
 
 class MigrationTests(unittest.TestCase):
@@ -40,6 +43,8 @@ class MigrationTests(unittest.TestCase):
         for number, label, _, _ in self.parts[:5]:
             (self.backup / (label + '.bin')).write_bytes((self.root / f'dev/mtdblock{number}').read_bytes())
         (self.backup / 'device-info.txt').write_text('board=xiaomi,redmi-router-ax6000-stock\n')
+        (self.backup / 'mtd.txt').write_bytes((self.root / 'proc/mtd').read_bytes())
+        (self.backup / 'sysupgrade.tar.gz').write_bytes(b'configuration backup fixture')
         self.checksums(self.backup)
         self.bundle = self.root / 'bundle'
         self.bundle.mkdir()
@@ -47,9 +52,9 @@ class MigrationTests(unittest.TestCase):
         for key, suffix, magic in [('sysupgrade', 'squashfs-sysupgrade.itb', b'\xd0\x0d\xfe\xed'),
                                    ('factory', 'initramfs-factory.ubi', b'UBI#'),
                                    ('recovery', 'initramfs-recovery.itb', b'\xd0\x0d\xfe\xed'),
-                                   ('bl2', 'preloader.bin', b'BL2'), ('fip', 'bl31-uboot.fip', b'FIP')]:
+                                   ('bl2', 'preloader.bin', b'SPINAND!'), ('fip', 'bl31-uboot.fip', b'\x01\x00\x64\xaa')]:
             meta[key] = 'openwrt-test-xiaomi_redmi-router-ax6000-ubootmod-' + suffix
-            (self.bundle / meta[key]).write_bytes(magic + bytes(128))
+            (self.bundle / meta[key]).write_bytes(magic.ljust(131072 if key == 'factory' else 128, b'\0'))
         (self.bundle / 'bundle.json').write_text(json.dumps(meta))
         self.checksums(self.bundle)
         self.log = self.root / 'mutations'
@@ -148,6 +153,65 @@ class MigrationTests(unittest.TestCase):
         self.assertNotEqual(self.run_script('check-stock').returncode, 0)
         self.assert_readonly()
 
+    def test_metadata_must_be_covered_by_checksum(self):
+        for directory, name in [(self.bundle, 'bundle.json'), (self.backup, 'device-info.txt'),
+                                (self.backup, 'mtd.txt'), (self.backup, 'sysupgrade.tar.gz')]:
+            with self.subTest(name=name):
+                sums = directory / 'SHA256SUMS'
+                original = sums.read_text()
+                sums.write_text(''.join(s for s in original.splitlines(True) if name not in s))
+                result = self.run_script('stage-stock', '--apply', '--backup-saved-off-router')
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(name, result.stderr)
+                self.assert_readonly()
+                sums.write_text(original)
+
+    def test_duplicate_or_nonlocal_checksum_rejected(self):
+        sums = self.bundle / 'SHA256SUMS'
+        original = sums.read_text()
+        for entry in (original.splitlines()[0], '0' * 64 + '  ../elsewhere'):
+            sums.write_text(original + entry + '\n')
+            self.assertNotEqual(self.run_script('check-stock').returncode, 0)
+            self.assert_readonly()
+
+    def test_optional_checksum_cannot_follow_a_symlink(self):
+        (self.bundle / 'extra').symlink_to(self.backup / 'device-info.txt')
+        self.checksums(self.bundle)
+        result = self.run_script('check-stock')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('extra', result.stderr)
+        self.assert_readonly()
+
+    def test_wrong_boot_image_headers_rejected_even_with_updated_checksums(self):
+        meta = json.loads((self.bundle / 'bundle.json').read_text())
+        for key in ('bl2', 'fip'):
+            with self.subTest(key=key):
+                path = self.bundle / meta[key]
+                original = path.read_bytes()
+                path.write_bytes(b'wrong format')
+                self.checksums(self.bundle)
+                result = self.run_script('stage-stock', '--apply', '--backup-saved-off-router')
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(key.upper(), result.stderr)
+                self.assert_readonly()
+                path.write_bytes(original)
+
+    def test_budget_guards_precede_format(self):
+        meta = json.loads((self.bundle / 'bundle.json').read_text())
+        image = self.bundle / meta['sysupgrade']
+        max_fit = image.stat().st_size + ubootmod_budget(image)['payload_growth_limit_bytes']
+        for key, size in [('factory', FACTORY_LIMIT + PEB), ('factory', FACTORY_LIMIT - 1),
+                          ('recovery', 16 * MIB + 1), ('sysupgrade', max_fit + 1)]:
+            with self.subTest(key=key, size=size):
+                path = self.bundle / meta[key]
+                original = path.read_bytes()
+                with path.open('ab') as stream:
+                    stream.truncate(size)
+                self.checksums(self.bundle)
+                self.assertNotEqual(self.run_script('stage-stock', '--apply', '--backup-saved-off-router').returncode, 0)
+                self.assert_readonly()
+                path.write_bytes(original)
+
     def test_install_refuses_persistent_root_and_wrong_sysupgrade(self):
         (self.root / 'tmp/sysinfo/board_name').write_text('xiaomi,redmi-router-ax6000-ubootmod\n')
         self.layout(self.parts[:5] + [(5, 'ubi', 0x580000, 0x7a80000)])
@@ -200,7 +264,8 @@ class MigrationTests(unittest.TestCase):
         meta = json.loads((self.bundle / 'bundle.json').read_text())
         # Cross a PEB boundary so a bad block at the final partial block is tested.
         for key in ('bl2', 'fip'):
-            (self.bundle / meta[key]).write_bytes(b'bootloader' * 14001)
+            with (self.bundle / meta[key]).open('ab') as stream:
+                stream.write(b'bootloader' * 14001)
         self.checksums(self.bundle)
         mtd = self.root / 'bin/mtd'
         mtd.write_text('''#!/usr/bin/env python3
@@ -221,7 +286,8 @@ if args[0] == 'write':
             continue
         chunk, payload = payload[:peb], payload[peb:]
         physical[offset:offset + len(chunk)] = chunk
-    assert not payload
+    if payload:
+        sys.exit(10)
     target.write_bytes(physical)
 elif args[0] == 'dump':
     if os.environ.get('TEST_DUMP_MODE') == 'fail':

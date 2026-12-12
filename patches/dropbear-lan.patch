@@ -1,0 +1,12 @@
+--- a/etc/init.d/dropbear
++++ b/etc/init.d/dropbear
+@@ -298,6 +298,9 @@
+ 		done
+ 		break
+ 	done
++	# A missing LAN address must not turn -p ADDRESS:PORT into -p PORT.
++	# The existing interface trigger will retry when the LAN comes up.
++	[ -z "${Interface}" ] || [ -n "${iface}${ipaddrs}" ] || return 1
+ 
+ 	local pid_file="/var/run/${NAME}.${1}.pid"
+ 

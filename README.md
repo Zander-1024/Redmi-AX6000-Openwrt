@@ -1,66 +1,71 @@
 # Redmi AX6000 OpenWrt
 
-为 **MediaTek Redmi Router AX6000（RB06）**构建固件，默认保留
-`mediatek/filogic/xiaomi_redmi-router-ax6000-stock`，同时按用户选择额外构建官方
-`xiaomi_redmi-router-ax6000-ubootmod` 和精简迁移恢复镜像。两个布局的正式升级镜像不能互刷。
-迁移、备份与 TFTP 救援见 [迁移与恢复指导](docs/ubootmod.md)，不在设备上自动执行迁移。
-官方机型原文、U-Boot 章节及与锁定源码的差异核对见 [官方文档快照](docs/reference/openwrt/README.md)。
-家庭嵌入式设备的资源、网络和维护原则见 [`AGENTS.md`](AGENTS.md)。
-
-常用入口：[构建固件](#github-actions-构建) · [首次启动](#首次启动与无网线初始化) ·
+适用于 **MediaTek Redmi Router AX6000（RB06）**。基于 OpenWrt 25.12.6，PassWall 2 使用 Xray。
+[下载正式发布](https://github.com/Zander-1024/Redmi-AX6000-Openwrt/releases/latest) ·
+[优化计划与测试数据](docs/optimization.md) · [首次启动](#首次启动与无网线初始化) ·
 [配置代理](#启用代理) · [设备验收](#设备验收清单)。
+
+## 已经在用 U-Boot，如何选包
+
+先在当前 OpenWrt 运行 `cat /tmp/sysinfo/board_name`，按完整标识选包。**仅知道安装过 U-Boot 不足以判断布局。**
+
+| 当前设备标识 | 下载归档 | 解压后供 LuCI 升级的文件 |
+| --- | --- | --- |
+| `xiaomi,redmi-router-ax6000-ubootmod` | `ax6000-ubootmod.tar.gz` | `*-ubootmod-squashfs-sysupgrade.itb` |
+| `xiaomi,redmi-router-ax6000-stock` | `ax6000-stock.tar.gz` | `*-stock-squashfs-sysupgrade.bin` |
+
+已使用官方 ubootmod 只需正常升级，**无需重写 BL2、FIP 或 recovery**。先做离机备份，再校验归档和内容。
+下面以只下载了 ubootmod 归档及同一 Release 的 `SHA256SUMS` 为例，在电脑执行以下命令。
+
+```sh
+grep '  ax6000-ubootmod\.tar\.gz$' SHA256SUMS | sha256sum -c - &&
+mkdir ax6000-ubootmod &&
+tar -xzf ax6000-ubootmod.tar.gz -C ax6000-ubootmod &&
+(cd ax6000-ubootmod && sha256sum -c SHA256SUMS)
+```
+
+向 LuCI 上传表中的正式镜像。使用命令行时，先在路由器上用 `sysupgrade -T /tmp/实际文件名` 检查。
+标识不符、布局不明或检查失败时停止，禁止跨布局互刷或强制升级。第三方 U-Boot、其他扩容方案和小米 OEM 不在支持范围。
+保留配置升级会重新应用 LAN、无线、代理和 DNS 策略，详见[升级差异](#旧配置与升级差异)。
+
+只有需要变更布局或救援时才使用 `ax6000-migration.tar.gz`，先阅读[迁移与恢复指导](docs/ubootmod.md)。
+构建默认配置仍为 stock。参阅[官方文档快照](docs/reference/openwrt/README.md)及[项目维护原则](AGENTS.md)。
 
 ## 版本与依赖
 
-采用“官方正式稳定版 + 维护者软件包 + 精确提交锁定”，不追随开发快照。
-[`sources.lock`](sources.lock) 是两个工作流和 `diy-part1.sh` 共用的源码入口；
-升级时同时审查版本、提交、包依赖与设备兼容性，而不是只修改分支名。
+[`sources.lock`](sources.lock) 固定上游版本，采用正式稳定版自带的五组官方 feeds。
+表中列出 2026-12-13 核对的版本。两个正式归档的 `build-sources.json` 和 manifest 记录实际提交和软件包。
 
-| 来源 | 本次锁定版本 | 提交 |
+| 来源 | 版本或主要组件 | 锁定提交 |
 | --- | --- | --- |
 | [OpenWrt](https://github.com/openwrt/openwrt/releases/tag/v25.12.6) | 25.12.6，内核 6.12.112 | `64900e756efa667774214f9c6b17c113222e01f7` |
-| [PassWall 2](https://github.com/Openwrt-Passwall/openwrt-passwall2) | 26.10.20-1 | `0f923be3f00f9fb8db9591c9ecab41e7de5ec75e` |
-| [PassWall packages](https://github.com/Openwrt-Passwall/openwrt-passwall-packages) | Xray 26.10.21、Sing-box 1.14.3、Hysteria 2.13.0、V2Ray plugin 5.49.0 | `049aaf472e8ce7e423299d43a516b7092a25b381` |
-| [MosDNS](https://github.com/sbwml/luci-app-mosdns) | v5 快照：核心 5.3.4-r14、LuCI 1.7.14-r1 | `bd40245303cd0ba56804d49eed5dbc4be2a082ca` |
-| [Argon](https://github.com/jerrykuku/luci-theme-argon) | 3.1.0，已集成设置界面 | `96734f4f52e98ac70f564ca4b92644b849e189ba` |
-| [nlbwmon](https://github.com/openwrt/packages/tree/093d551675b1119a06ef224d419905e8d6b2af1a/net/nlbwmon) | 2025.06.02~29236be6-r1，含官方 LuCI 与中文包 | 随正式版固定 packages / LuCI feeds |
+| [PassWall 2](https://github.com/Openwrt-Passwall/openwrt-passwall2/releases/tag/26.12.1-1) | 26.12.1-1 | `73964c0cc6e7adddfa96a728515c5a7eb936dd0c` |
+| [PassWall packages](https://github.com/Openwrt-Passwall/openwrt-passwall-packages/commit/21737c8705fee0f8deaf95acc024fce5038b68cd) | Xray 26.11.9、Hysteria 2.14.0、V2Ray plugin 5.57.0、Geoview 0.2.9 | `21737c8705fee0f8deaf95acc024fce5038b68cd` |
+| [MosDNS](https://github.com/sbwml/luci-app-mosdns/commit/a8a6caffe04167dbb17407a63463eb4ce7243873) | 核心 5.3.4-r15、LuCI 1.7.15-r1、geo2txt 1.0.1 | `a8a6caffe04167dbb17407a63463eb4ce7243873` |
+| [Argon](https://github.com/jerrykuku/luci-theme-argon/releases/tag/v3.2.1) | 3.2.1，已集成设置界面 | `2d62d7f50fbb7c2d9bac7c1065fed5b0661e0658` |
+| [官方 packages](https://github.com/openwrt/packages/tree/093d551675b1119a06ef224d419905e8d6b2af1a) | V2Ray core 5.53.0、nlbwmon 2025.06.02、wget-ssl 1.25.0 | `093d551675b1119a06ef224d419905e8d6b2af1a` |
 
-保留 release 自带的五组固定官方 feeds。`passwall2` 提供唯一的代理管理界面，
-`passwall_packages` 提供 Xray、Sing-box、Hysteria、代理辅助组件、V2Ray plugin 和 geoip/geosite；
-MosDNS feed 提供 MosDNS、geo2txt。V2Ray core、DDNS、ttyd、UPnP、nlbwmon 和系统组件保留官方来源。
-保留原先明确选择的独立 Hysteria / V2Ray core / plugin，但它们不是 PassWall 2 的额外管理界面；
-PassWall 2 的基础核心选择为 Xray + Sing-box。V2Ray 独立服务仍采用上游禁用默认值。
-不再混入 kenzo/small，不强制覆盖整套包，也不替换官方 Go feed。
-仅对锁定 Xray recipe 的 host 依赖做带上下文检查的修正，选择官方 Go 1.27.1。
+PassWall 2 仅选择 `Basic_Core_Xray`，未打包 Sing-box。保留独立 Hysteria、V2Ray core 和 plugin，
+V2Ray 独立服务维持上游禁用默认值。GeoIP / GeoSite 数据版本为 `202612100020` / `202612102204`。
+DDNS、ttyd、UPnP、nlbwmon、完整 `wpad-mbedtls` 和系统组件仍走官方来源。DDNS 服务商保留，
+Gandi 继续使用 API key 后端，升级不会自动切换认证协议。
 
-`.config` 保留完整 `wpad-mbedtls`、中文界面及原有 DDNS 服务商。
-Gandi 的 API key 后端未擅自改为 PAT 后端；升级固件不会自动迁移账户认证协议。
+`diy-part1.sh` 根据两个配置文件安装所需的 feed 源码及其依赖，再核对实际提供方。
+仅对锁定的 Xray 和 V2Ray plugin 编译依赖应用带版本检查的修正，选用官方 Go 1.27.1。
+Argon 新版依赖 `wget-ssl`，同时引入 `libpcre2`，无需新增常驻服务。
 
 ## 家庭路由器资源预算
 
-该机型为 [512 MiB RAM、128 MiB NAND](https://openwrt.org/toh/hwdata/xiaomi/xiaomi_redmi_ax6000)，
-但 stock rootfs 仅使用 80 MiB `ubi`，不能将总闪存都算作可安装空间。
-当前固件保留现有代理核心与 MosDNS，并使用 nlbwmon 统计流量。
+该机型为 [512 MiB RAM、128 MiB NAND](https://openwrt.org/toh/hwdata/xiaomi/xiaomi_redmi_ax6000)。
+以下为本地完整镜像结果。逻辑余量已扣除 UBI 元数据和整片 NAND 的坏块预算，实机还要考虑 UBIFS 和实际坏块。
 
-以下来自既有镜像及同版本官方软件包的资源预检。除 nlbwmon 为整包安装大小外，
-安装列是主要可执行文件大小；XZ 列为同 256 KiB 块大小的单文件 SquashFS 测量，不等于最终镜像增量。
-
-| 组件 | 安装大小 | 单文件 XZ 测量 | 轻负载 RSS 快照 |
+| 布局 | sysupgrade | 逻辑数据余量 | 最低门槛 |
 | --- | ---: | ---: | ---: |
-| Xray | 28.32 MiB | 8.00 MiB | 42.33 MiB |
-| Sing-box | 54.75 MiB | 14.51 MiB | 未启动 |
-| V2Ray core | 35.09 MiB | 9.48 MiB | 未启动 |
-| Hysteria | 21.13 MiB | 5.93 MiB | 未启动 |
-| MosDNS | 15.09 MiB | 4.37 MiB | 87.21 MiB |
-| nlbwmon | 46 KiB | 未单独测量 | 0.95 MiB |
+| ubootmod，122.5 MiB UBI，另留两个 1 MiB 环境卷及 16 MiB recovery | 57.52 MiB | 39.60 MiB | 16 MiB |
+| stock，30 MiB `ubi_kernel` 和 80 MiB `ubi` | 55.96 MiB | 22.64 MiB | 8 MiB |
 
-RSS 测量在 512 MiB 限制的隔离容器中进行，MosDNS 已加载实际规则，Xray 手动运行真实生成的分流配置，
-nlbwmon 已统计一次实际转发流量。**这不是整机、满库、满并发或无线/PPE 工作时的 RAM 峰值。**
-默认代理主开关仍关闭，不代表这些代理核心会全部同时常驻。
-
-本组合的发布门禁要求扣除保守 UBI 元数据和坏块预留后，仍留出至少 8 MiB 数据容量；
-未来新增大型插件以至少 16 MiB 为目标，需重新选择精简方案。不要在内置闪存上无预算在线更新大核心或 geodata，
-优先更新源码锁并重编固件。
+新增大型插件时 stock 仍以至少 16 MiB 为目标。优先修改源码锁重编固件，避免在线替换大型核心和规则库占满 overlay。
+[优化与预算记录](docs/optimization.md)包含压缩对照、内存测量及实机验收计划。[10 月历史记录](docs/history.md)单独存档。
 
 ## GitHub Actions 构建
 
@@ -93,17 +98,20 @@ Artifact / Release 分发三个独立归档：stock 正式固件、ubootmod 正�
 最终 `final.config`、包 manifest、上游 buildinfo、`capacity.json`、镜像内配置执行的 `runtime.json`、
 原始 `upstream-sha256sums` 和包含附加文件的 `SHA256SUMS`。
 本地构建还记录配置仓库提交、工作树改动状态和输入摘要，便于核对提交前编译的产物。
+运行报告绑定镜像与测试文件系统的 SHA-256。正式镜像还要核对 ARM64 程序实际报告的 Xray、V2Ray plugin、MosDNS 版本和 nftables 模块。
 先校验归档顶层清单，解压后再次 `sha256sum -c SHA256SUMS`；原始上游清单仅供追溯，
 其中未分发的文件可用 `--ignore-missing` 跳过。
 stock 按 30 MiB / 80 MiB 分区保留至少 8 MiB 逻辑数据容量；ubootmod 按 122.5 MiB UBI，
 在两个 1 MiB 环境卷和 16 MiB recovery 卷之外，保留至少 16 MiB。
 模型扣除 UBI 元数据和默认坏块预留，不能代替刷机后 UBIFS `df` 或实机坏块检查。
 
-**Update Checker** 也仅手动运行，读取同一锁文件并验证同一 release SHA。
+**Update Checker** 仅手动运行。勾选 `audit_only` 可只核对版本，无需 dispatch 凭据。
+也可运行 `python3 scripts/check-updates.py`，比较三个正式编号标签、PassWall packages 和 MosDNS 分支，
+校验已锁定标签解析出的提交。发现新版本只报告，修改锁文件后再编译。
 跨工作流 dispatch 需要仓库 secret `ACTIONS_TRIGGER_PAT`，具备目标仓库 dispatch 权限。
 事件仅接受 `Source Code Update`，payload 的 SHA 必须等于当前锁定 SHA，不能指定任意 ref。
-缓存 key 包含锁文件及构建配置；命中只代表曾成功触发，**不是编译成功证明**。
-同一配置构建失败时，直接手动运行 Build OpenWrt 重试，不要靠清除缓存偷偷升级源码。
+缓存 key 包含锁文件、配置、补丁和测试；命中只代表曾成功触发，**不是编译成功证明**。
+同一配置构建失败时，直接手动运行 Build OpenWrt 重试，不需要修改源码锁。
 
 ## Docker 本地构建
 
@@ -113,14 +121,20 @@ stock 按 30 MiB / 80 MiB 分区保留至少 8 MiB 逻辑数据容量；ubootmod
 
 ```bash
 ./scripts/ci-local.sh check       # 容器内静态检查与安全门禁测试
-./scripts/ci-local.sh all         # 顺序构建三种镜像并打包
-./scripts/ci-local.sh package     # 已有三种产物时重新打包
+./scripts/ci-local.sh ubootmod    # 仅验证官方 U-Boot 布局
+./scripts/ci-local.sh all         # 依次构建 ubootmod、stock、recovery 并打包
+./scripts/ci-local.sh package     # 已有同一输入的三种产物时重新打包
+./scripts/test-dhcp.sh ubootmod   # 隔离 veth 上实测 DHCP，也支持 stock、recovery
+./scripts/test-services.sh ubootmod  # 验证 Xray、MosDNS、LuCI，也支持 stock
 ```
 
-也可单独使用 `./scripts/ci-local.sh stock`、`ubootmod` 或 `recovery` 重编一个目标。
+服务测试需要 Docker 能直接运行 ARM64 程序（如已启用 ARM64 binfmt 的 Docker Desktop）。
+两个附加测试均使用 `--network none` 并核对镜像根文件系统摘要。编译主流程使用 QEMU/proot，无需注册 binfmt。
+也可单独使用 `./scripts/ci-local.sh stock` 或 `./scripts/ci-local.sh recovery` 重编一个目标。
 补齐三种产物后再打包；源码不一致时会拒绝混包。默认 8 路并发，可通过 `BUILD_JOBS` 调整。
 完整首次构建可能持续数小时，后两种布局会复用同一锁定源码、下载和大部分编译缓存。
-不在同一构建卷并发更换配置；构建驱动使用锁避免相互覆盖。
+构建和打包共享卷锁。打包时要求文件集合、输入摘要、源码版本及正式镜像包清单匹配，
+校验归档每个成员后才替换 `build-output/release/`。对同一批文件重复打包得到相同的归档摘要。
 GitHub Actions 使用相同的 `scripts/build.sh`，在隔离 runner 上安装 Ubuntu 官方构建依赖。
 本地缓存不会在发布前自动升级 source lock；不支持混入来源不明的旧构建树。
 
@@ -134,7 +148,7 @@ GitHub Actions 使用相同的 `scripts/build.sh`，在隔离 runner 上安装 U
 | ttyd | 默认启动，LAN `7681` 端口，自动登录 root |
 | 2.4 GHz SSID | `Openwrt` |
 | 5 GHz SSID | `Openwrt5G` |
-| 两个 SSID 的密码 | `12345678` |
+| 干净初始化的双频密码 | `12345678`，保留配置升级优先沿用有效的个人 Wi-Fi 密码 |
 | 无线参数 | 双频开启、CN、自动信道、WPA2-CCMP；5 GHz HE160 |
 | 快速漫游 | 保留 802.11r、mobility domain `1111`、原有 FT 参数 |
 | 系统 | 上海时区、简体中文、软硬件流量卸载 |
@@ -153,8 +167,10 @@ Wi-Fi 密码不是管理密码；本项目不硬编码 root 管理密码。
 不受 LuCI 登录保护。** 只在可信家庭 LAN 使用；如需恢复终端二次登录，在 ttyd 设置将命令改为 `/bin/login`。
 默认关闭 URL 参数并检查 WebSocket Origin；这些选项不能代替用户认证。
 
-初始化脚本先设置 LAN，再根据无线设备的 `band` 和 AP 的 `device/mode` 关系设置双频，
-不依赖 section 数组顺序。缺少任一频段的 AP、必要 UCI 写入或提交失败时返回非零，
+LAN 还没有可用地址时，Dropbear 与 ttyd 不启动开放监听，接口就绪后由 procd 触发重试。
+初始化先设置 LAN，再按 `band`、`network`、`device` 和 `mode` 选出各频段的主 LAN AP。
+优先使用 `default_<radio>`，否则取该频段首个 LAN AP，保留其他 SSID、访客网络和无线客户端。
+缺少任一频段的 AP、必要 UCI 写入或提交失败时返回非零，
 保留脚本供下次启动重试。没有提前写入的“已初始化”标记；全部成功才由 OpenWrt 删除脚本。
 Argon 背景保留路径只追加一次。cron 日志级别和稳定版软件仓库使用上游默认值。
 NTP 通过 UCI 明确设置 `ntp.tencent.com`、`ntp1.tencent.com`、`ntp2.tencent.com` 三个腾讯公网时间源，
@@ -180,7 +196,7 @@ PassWall 2 的上游配置含 `passwall2.github:1080` 示例节点，本项目�
 | 主节点 | `rulenode`，界面备注 `AX6000 GFW`；这是有效的内部“分流节点”，不是代理服务器 |
 | 分流规则组 | `AX6000`，隔离上游示例规则，避免 Steam 等预置规则改变本项目策略 |
 | 规则顺序 | 私网直连 → GFW 名单 → 国内直连 → 默认直连 |
-| GFW 名单 | `geosite:gfw`，匹配 TCP 和 UDP；未指定真实出站前暂为直连 |
+| GFW 名单 | `geosite:gfw`，匹配 TCP 和 UDP；未指定真实出站前暂为直连，升级可沿用仍有效的 Xray 节点 |
 | 透明代理端口范围 | 保留旧实现的 TCP `80,443`、UDP `1:65535`，不因迁移扩大 TCP 接管范围 |
 | 未命中流量 | TCP / UDP 默认均直连，不是默认全代理 |
 | 防火墙后端 | firewall4 / nftables，`prefer_nft=1` |
@@ -192,9 +208,10 @@ PassWall 2 的上游配置含 `passwall2.github:1080` 示例节点，本项目�
 
 ### 启用代理
 
-1. 在 **服务 → PassWall 2 → 节点列表**添加/订阅真实节点，不直接复制整个旧 `/etc/config/passwall`。
-2. 主节点保持 **AX6000 GFW**；在它的分流设置中，将 **GFW proxy - select a real node**
-   这一行的出站改为真实节点。私网、国内和默认出站保持直连。
+1. 在 **服务 → PassWall 2 → 节点列表** 添加或订阅支持 Xray 的真实节点。新装时，基本设置可能显示“没有可用节点”，
+   此时主开关保持关闭。不要直接复制整个旧 `/etc/config/passwall`。
+2. 回到 **基本设置**，确认主节点是 **Xray 分流 [AX6000 GFW]**。打开 **分流规则**，
+   将 **GFW proxy - select a real node** 这一行的出站改为真实节点。私网、国内和默认出站保持直连。
 3. 保存后再打开 PassWall 2 主开关。直接将主节点换成普通代理节点会改变上述分流策略。
 4. Xray 自签证书节点需要正确的 `pinnedPeerCertSha256` / `pcs`；不通过关闭校验或降级规避证书问题。
 
@@ -207,6 +224,10 @@ PassWall 2 使用 `remote_dns_protocol=udp`、`remote_dns=127.0.0.1:5335`、
 直连 DNS 保留上游自动选择，与远程 DNS 是两项独立设置。
 **过滤只覆盖送到 MosDNS 的 DNS 查询，不是全局 LAN 广告过滤。**
 PassWall 2 未启用时系统仍使用普通 DNS，不会自动把客户端查询送到 MosDNS。
+
+DNS 查询统计保留 512 条，缓存 4,096 项，过期缓存可复用时间设为 24 小时，关闭预取和缓存、统计落盘。
+API 仅监听 `127.0.0.1:9091`。错误日志写入 `/var/log/mosdns.log`，按 1 MiB 轮转并保留三份备份。
+关闭 MosDNS 和 PassWall 2 的 geodata 定时更新，优先使用镜像内的规则。
 
 ### 其他配置冲突检查
 
@@ -234,119 +255,13 @@ PassWall 2 未启用时系统仍使用普通 DNS，不会自动把客户端查�
   不影响编译入固件；这些插件的升级应更新源码锁并重编固件，不要添加不存在的官方 feed URL。
 - Argon 3.x 已包含设置页，不再安装旧独立 `luci-app-argon-config`。
 - 不再强制 `cronloglevel=8`；已删除会拼坏 NTP 域名的旧 `diy-part2.sh`，改由首次启动 UCI 设置腾讯公网时间源。
-- **保留配置升级不等于干净初始化**。新固件的默认脚本会应用本项目的 LAN、无线和 PassWall 2 策略；
-  旧 PassWall 节点资料保留供手动迁移，不自动转换、启用或删除。不要恢复旧 feeds / 独立 Argon 插件。
-  升级前备份并准备与 stock 分区匹配的恢复手段，旧备份不能替代新默认值验收。
-
-## 访问修复与双布局交付（2026-10-24）
-
-- 将裸 LAN IP 改为明确的 `/24`，删除可能残留的错误掩码并明确 DHCP 服务。
-- Dropbear 默认启用、LAN 22；ttyd 默认启用、LAN 7681、root 自动登录，均检查必要 UCI 提交与开机启用失败。
-- stock、完整 ubootmod、精简 recovery 分别解析依赖、检查实际 manifest、校验镜像身份和独立资源预算。
-- 新增分阶段迁移、原始分区备份与 ubootmod 救援脚本；默认只检查，写入需显式参数。
-- [迁移与恢复指导](docs/ubootmod.md) 说明适用条件、TFTP、内存/闪存预算与无法保证一键回原厂的限制。
-
-2026-10-24 已在 Docker 内完成真实 feeds/defconfig、完整 stock、完整 ubootmod 和精简 recovery 构建。
-实际 manifest、设备标识、镜像内初始化脚本、UBI 容量模型及全部 SHA-256 检查通过。
-三个 profile 的配置输入摘要一致；本地固件在提交前编译，`build-sources.json` 如实记录工作树有改动的状态。
-
-| 镜像 | 实际文件大小 | 扣除 UBI 预留后的逻辑数据容量 |
-| --- | ---: | ---: |
-| stock sysupgrade `.bin` | 72,714,544 字节，69.35 MiB | 10,792,960 字节，10.29 MiB；门槛 8 MiB |
-| ubootmod sysupgrade `.itb` | 74,354,998 字节，70.91 MiB | 27,807,744 字节，26.52 MiB；已计入两个 1 MiB 环境卷及 16 MiB recovery，门槛 16 MiB |
-| 精简 recovery FIT | 8,912,896 字节，8.50 MiB | 放入预留的 16 MiB 恢复卷 |
-| 精简 factory UBI | 10,223,616 字节，9.75 MiB | 通过 stock 30 MiB 迁移分区的独立检查 |
-
-这些数据容量**尚未扣除 UBIFS 文件系统开销，也不是实机 `df`**。ubootmod 的空间增加来自分区布局；
-其 FIT 使用 gzip 内核封装，文件本身略大于 stock。stock 的 root 负载仍为 68,198,400 字节，
-本轮没有增加日常插件或删减原先保留的核心。精简恢复环境的普通文件合计 21,803,109 字节（解压后），
-其中 `mtd-rw.ko` 为 5,312 字节；其独立压缩增量及实机加载内存尚未单独测量，不将解压文件大小当作启动 RAM 峰值。
-
-本轮实际验证：
-
-- ShellCheck、actionlint 和 14 项离线容量/迁移测试通过。覆盖错位分区、损坏或异机备份、缺少确认、
-  格式化失败、持久根文件系统、错误升级镜像、BL2 回读失败后停止，以及救援仅执行正式升级的边界。
-- 从两种正式镜像和实际 recovery FIT ramdisk 运行真实 BusyBox/UCI；验证 `/24`、DHCP、倒序双频、
-  LAN 监听设置、重复执行幂等、必要提交失败及重试。完整镜像覆盖 network/dhcp/dropbear/ttyd/system/wireless 六组，
-  recovery 覆盖除 ttyd 外的五组。三种镜像 BusyBox 二进制的 SHA-256 相同，实际验证迁移所用 hexdump/head 参数可用。
-- 真实 Dropbear 完成密钥认证及远程命令；两种正式镜像的 ttyd WebSocket 完成自动 root 登录和命令执行。
-  服务测试使用容器内回环高端口，UCI 中默认端口仍为 LAN SSH 22、ttyd 7681。
-- 三种镜像各用实际 dnsmasq 与 BusyBox udhcpc 完成广播 DHCPv4 的 DISCOVER → OFFER → REQUEST → ACK，
-  核对租约位于 `192.168.10.100–249`、掩码 `255.255.255.0`、网关 `192.168.10.1`。
-  测试使用 `--network none` 容器内的 veth；为让 QEMU 的原始套接字收到完整校验和，关闭该测试 veth 的校验和卸载。
-  固件原有的软硬件流量卸载配置保留。可用 `./scripts/test-dhcp.sh stock`（或 `ubootmod` / `recovery`）复验。
-- 三份交付归档及各自内部校验清单均已核验；构建产物位于忽略提交的 `build-output/release`。
-
-未连接或刷写路由器；无线、WAN、PPE、UBIFS 实际余量、峰值 RAM、长期稳定性、BL2/FIP 写入和 TFTP 救砖仍须真机验收。
-迁移脚本的离线测试不等于已经在 NAND 上验证写入或回滚。下方链接和旧镜像数据为历史记录。
-
-当次 stock SHA-256：`86c9f2448a6376b00ebbaf118509e50edade0003cbce2f850791cba587a5039f`。
-ubootmod SHA-256：`1765829f01bd47360c63ee0ffed453fb605c57201067f49868c33200fbf6b8ee`。
-
-## 历史验证记录
-
-本次修改针对已复现的构建/配置错误与升级兼容性。此前使用中的未知现象没有日志或实机证据，
-不能据此声称找到根因或“稳定性已修复”。
-
-### 家庭资源约束、腾讯公网 NTP、nlbwmon（2026-10-23）
-
-- 保留原代理核心与 MosDNS，新增 nlbwmon，并补充项目维护与资源验收原则。
-- shell 语法、ShellCheck、actionlint、真实 Linux feeds/defconfig 和工作流原样依赖检查已通过；
-  实际 manifest 包含 nlbwmon、官方 LuCI/中文包，不含旧 PassWall。
-  锁定 feeds 中未选中 WeeChat 的递归依赖诊断和 Prosody 缺失依赖警告仍存在，未通过隐藏警告冒充修复。
-- [完整 stock 构建 #39947267273](https://github.com/Zander-1024/Redmi-AX6000-Openwrt/actions/runs/39947267273)
-  已通过，并公开 [本轮固件 Release](https://github.com/Zander-1024/Redmi-AX6000-Openwrt/releases/tag/ax6000-passwall2-v25.12.6-20261023T130538Z-39947267273-1)。
-  全部 12 个文件的 SHA-256、两份校验清单中对应项、与 Actions Artifact 的逐文件一致性均已核对。
-  实际镜像通过包清单及新增的 8 MiB 数据容量门禁；构建输入配置、源码锁和镜像内初始化脚本与提交内容一致。
-- 从该新镜像提取真实 UCI/BusyBox，验证旧 NTP 列表替换、上海时区、客户端启用/服务端关闭、
-  倒序双频配置、连续执行幂等，以及 system/nlbwmon 提交失败、nlbwmon 配置缺失后的保留和重试。
-  三个腾讯公网时间源均收到有效 NTP 回包；这不是用户路由器 WAN 首次校时的实测。
-- 新镜像内的 nlbwmon 在隔离的 LAN → 路由/NAT → 测试 WAN 中统计真实 1 MiB HTTP 传输：
-  客户端下载计数为 1,058,906 字节（含网络开销），实际执行数据库提交；不是伪造记录或只记录调用。
-  单独运行时 RSS 为 956 KiB；上方组合负载快照不等于整机或峰值。
-- 实际运行新镜像的 ubus/rpcd/uhttpd 和中文 LuCI/Argon：带宽监控显示对应客户端 MAC、下载量和图表；
-  配置页显示 10,000 条、3 代、RAM 数据路径及 30 秒/24 小时间隔。
-  点击“生成备份”所得归档与真实已提交数据库逐字节一致。浏览器仅允许本机地址；
-  可选的 GitHub OUI 厂商库请求被拦截时，统计和图表仍正常显示。
-- 新 manifest 门禁实际拒绝缺少 nlbwmon 的上一轮镜像；隔离的容量边界样本超出预算 1 字节时被拒绝。
-
-### 既有 PassWall 2 / MosDNS 验证范围
-
-2026-10-23 构建中的 Xray、Sing-box、V2Ray、Hysteria、MosDNS 二进制分别与[更早构建](https://github.com/Zander-1024/Redmi-AX6000-Openwrt/actions/runs/39916403287)
-逐一核对 SHA-256 一致。以下为当时已执行的代理与 DNS 行为验证；本次访问修复没有重跑整套代理流量场景：
-
-- 真实初始化器通过正常/倒序双频、无末尾换行保留项、缺失频段/服务配置、九个包提交失败、
-  重试和连续执行；旧节点资料及同名真实节点保留，旧客户端/firewall/tracker 接管项被禁用或移除。
-- 使用打包的 Lua 生成器、真实 GeoSite/GeoIP 和 geoview 生成配置/SRS，分别通过 Xray 与 Sing-box 配置检查；
-  隔离 HTTP/SOCKS 场景验证 GFW 走代理、国内/私网/未命中走直连。
-  本机 DNS 改为 `remote` 时实际解析超时，恢复 `direct` 后解析和访问恢复。
-- 用实际 MosDNS 初始化器和 geo2txt 生成默认 profile，真实核心验证本地 hosts、
-  GeoSite 广告域名及子域名返回 `0.0.0.0`，未以简化 DNS fixture 代替广告过滤。
-- 实际中文 LuCI/Argon 页面验证默认关闭的代理主开关、AX6000 分流、本机 DNS 直连及旧菜单移除。
-  容器缺少路由器内核模块，页面的组件提示不能据此判定实机模块状态。
-- Update Checker 此前实际运行已验证源码 SHA，但因缺少专用 `ACTIONS_TRIGGER_PAT` 失败且未保存触发缓存；
-  未宣称跨工作流 dispatch 已通过。
-
-### 上一轮发布镜像与容量
-
-文件：`openwrt-mediatek-filogic-xiaomi_redmi-router-ax6000-stock-squashfs-sysupgrade.bin`。
-
-| 度量 | 数值 | 口径 |
-| --- | ---: | --- |
-| sysupgrade 文件 | 72,714,544 字节，约 69.35 MiB | 比上一轮增加 40,960 字节（40 KiB），是整轮改动而非 nlbwmon 单包增量 |
-| kernel 负载 | 4,507,520 字节 | stock 30 MiB `ubi_kernel` |
-| root 负载 | 68,198,400 字节 | stock 80 MiB `ubi` |
-| 剩余逻辑数据容量估算 | 9,650,176 字节，约 9.20 MiB | 按整片 128 MiB NAND 预留 20 个坏块及 6 个 UBI 元数据块，尚未扣除 UBIFS 文件系统开销 |
-
-SHA-256：
-
-```text
-02399fadc10c0ec9bb575e9fabcfb941bd7bfb019549bd50b63d55e8b1d4d593
-```
-
-容量门禁保留的是 UBI 逻辑数据容量，不是刷机后 `df` 的可用空间；实机坏块、UBIFS 格式化和后续配置会继续影响余量。
-本轮未连接或刷写路由器，未提供真实外部代理节点；这些编译、容器和网页证据不能替代实机 WAN、无线、
-硬件卸载准确性、峰值内存或长期稳定性验收。
+- 保留配置升级前，备份配置、节点及必要的流量统计，确认有所用布局的恢复手段。新固件会重新应用 LAN 和双频名称、
+  WPA2-CCMP、802.11r 等策略，有效的个人 PSK 会保留，缺失或不兼容时使用初始化密码。
+- PassWall 2 的主开关、ACL 和 Socks 重新关闭。已有 GFW 出站若指向带地址的 Xray 节点，保留该关联。
+  指向已移除的 Sing-box、无地址或已删除节点时回退直连，节点资料保留。使用前检查订阅和分流，按需重新选择 Xray 出站。
+- MosDNS 切回生成配置，停用重定向。清理 dnsmasq 中旧的 `127.0.0.1#5335` 直转，保留其他上游。
+  清理后若没有普通上游或只剩指定域名的转发规则，则恢复 WAN 自动解析。手工配置的其他转发链仍需单独核对。
+- 请勿还原旧 feeds、独立 Argon 插件或跨版本的内核模块。模块 ABI 以本次 manifest 中完整的 `kernel` 版本为准。
 
 ## 设备验收清单
 

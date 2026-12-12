@@ -15,6 +15,8 @@ import tempfile
 import time
 from pathlib import Path
 
+from runtime_checks import check_defaults, check_mosdns, check_proxy_components, require
+
 image, report = Path(sys.argv[1]), Path(sys.argv[2])
 with tempfile.TemporaryDirectory(prefix='ax6000-runtime-') as temp:
     root = Path(temp) / 'root'
@@ -24,6 +26,8 @@ with tempfile.TemporaryDirectory(prefix='ax6000-runtime-') as temp:
                     '-excludes', str(image), 'dev'],
                    check=True, stdout=subprocess.DEVNULL)
     (root / 'dev').mkdir(exist_ok=True)
+    if (root / 'usr/bin/sing-box').exists() or (root / 'usr/bin/sing-box').is_symlink():
+        raise ValueError('Unexpected Sing-box binary in image')
     ttyd_present = (root / 'usr/bin/ttyd').exists()
     config = root / 'etc/config'
     (root / 'tmp').mkdir(exist_ok=True)
@@ -39,17 +43,37 @@ with tempfile.TemporaryDirectory(prefix='ax6000-runtime-') as temp:
  option hostname 'OpenWrt'
 config timeserver 'ntp'
  option enabled '1'
+ list server 'old.invalid'
 """)
     (config / 'wireless').write_text("""config wifi-device 'radio5'
  option band '5g'
-config wifi-iface 'ap5'
+config wifi-iface 'secondary'
+ option device 'radio5'
+ option network 'lan'
+ option mode 'ap'
+ option ssid 'Existing'
+config wifi-iface 'default_radio5'
  option device 'radio5'
  option mode 'ap'
+ option network 'lan'
+ option disabled '1'
 config wifi-device 'radio2'
  option band '2g'
+config wifi-iface 'guest'
+ option device 'radio2'
+ option mode 'ap'
+ option network 'guest'
+ option ssid 'Guest'
+ option disabled '1'
+config wifi-iface 'client'
+ option device 'radio2'
+ option mode 'sta'
+ option network 'lan'
+ option ssid 'Upstream'
 config wifi-iface 'ap2'
  option device 'radio2'
  option mode 'ap'
+ option network 'lan'
 """)
     (config / 'dropbear').write_text("""config dropbear 'main'
  option enable '0'
@@ -81,6 +105,9 @@ config ttyd 'extra'
 if [ -f /tmp/fail-commit ] && [ "$1" = commit ] && [ "$2" = "$(cat /tmp/fail-commit)" ]; then
     exit 97
 fi
+if [ -f /tmp/fail-set ] && [ "$1" = set ] && [ "${2%%=*}" = "$(cat /tmp/fail-set)" ]; then
+    exit 97
+fi
 exec /sbin/uci.real "$@"
 """)
     uci.chmod(0o755)
@@ -94,52 +121,20 @@ exec /sbin/uci.real "$@"
             raise RuntimeError(f'{command}\n{result.stdout}\n{result.stderr}')
         return result
 
-    # PW2 creates its config from a shipped template at first boot, before zzz.
-    if (root / 'etc/uci-defaults/luci-app-passwall2').exists():
-        run('/bin/sh /etc/uci-defaults/luci-app-passwall2')
+    versions = {}
+    if ttyd_present:
+        versions = check_proxy_components(run, root)
+        for name in ('30_luci-theme-argon', '30_luci-theme-bootstrap', 'luci-app-passwall2', 'luci-mosdns'):
+            run('/bin/sh /etc/uci-defaults/' + name)
     access = '/bin/sh /etc/uci-defaults/90-ax6000-access'
     run(access)
     # Use OpenWrt's existing hexdump; its default BusyBox does not include od.
     run('for tool in hexdump head sha256sum jsonfilter mtd ubiformat ubidetach ubiattach ubimkvol ubiupdatevol fw_printenv; do command -v "$tool" >/dev/null || exit 1; done')
     (root / 'tmp/format-probe').write_bytes(b'UBI#payload')
-    assert run("hexdump -n 4 -v -e '1/1 \"%02x\"' /tmp/format-probe").stdout == '55424923'
-    assert run('head -c 4 /tmp/format-probe').stdout == 'UBI#'
-    expected = {
-        'network.lan.ipaddr': '192.168.10.1/24', 'network.lan.proto': 'static',
-        'dhcp.lan.ignore': '0', 'dhcp.lan.start': '100', 'dhcp.lan.limit': '150',
-        'dropbear.main.enable': '1', 'dropbear.main.Port': '22', 'dropbear.main.Interface': 'lan',
-        'dropbear.main.PasswordAuth': 'on', 'dropbear.main.RootPasswordAuth': 'on',
-        'dropbear.extra.enable': '0', 'ttyd.main.enable': '1', 'ttyd.main.interface': '@lan',
-        'ttyd.main.port': '7681', 'ttyd.main.command': '/bin/login -f root',
-        'ttyd.main.url_arg': '0', 'ttyd.extra.enable': '0',
-        'wireless.ap2.ssid': 'Openwrt', 'wireless.ap5.ssid': 'Openwrt5G',
-        'wireless.radio5.htmode': 'HE160', 'wireless.ap5.key': '12345678',
-    }
-    if not ttyd_present:
-        expected = {k: v for k, v in expected.items() if not k.startswith('ttyd.')}
-    for key, value in expected.items():
-        assert run('uci -q get ' + key).stdout.strip() == value, key
-    for key in ('network.lan.netmask', 'dropbear.main.DirectInterface', 'ttyd.main.credential', 'ttyd.main.url_override'):
-        if ttyd_present or not key.startswith('ttyd.'):
-            assert run('uci -q get ' + key, success=False).returncode != 0, key
-    run('[ -L /etc/rc.d/S19dropbear ]')
-    if ttyd_present:
-        run('[ -L /etc/rc.d/S99ttyd ]')
-    first = run('uci export').stdout
-    run(access)
-    assert run('uci export').stdout == first, 'access defaults are not idempotent'
-    failed = []
-    fault_packages = () if '--quick' in sys.argv[3:] else ('network', 'dhcp', 'dropbear', 'ttyd', 'system', 'wireless')
-    for package in fault_packages:
-        if package == 'ttyd' and not ttyd_present:
-            continue
-        (root / 'tmp/fail-commit').write_text(package)
-        assert run(access, success=False).returncode != 0, package
-        (root / 'tmp/fail-commit').unlink()
-        run(access)
-        failed.append(package)
-    if (root / 'etc/uci-defaults/zzz-custom').exists():
-        run('/bin/sh /etc/uci-defaults/zzz-custom')
+    require(run("hexdump -n 4 -v -e '1/1 \"%02x\"' /tmp/format-probe").stdout == '55424923', 'hexdump')
+    require(run('head -c 4 /tmp/format-probe').stdout == 'UBI#', 'head')
+    quick = '--quick' in sys.argv[3:]
+    failed = check_defaults(run, root, ttyd_present, quick)
     # A random password in the disposable fixture prevents Dropbear's stock
     # empty-root-password exception from making a key-login test meaningless.
     hashed = subprocess.check_output(['openssl', 'passwd', '-6', '-stdin'],
@@ -181,13 +176,13 @@ exec /sbin/uci.real "$@"
         except ProcessLookupError:
             pass
         os.waitpid(pid, 0)
-    assert b'AX6000_AUTOLOGIN_OK' in transcript, transcript.decode(errors='replace')
+    require(b'AX6000_AUTOLOGIN_OK' in transcript, transcript.decode(errors='replace'))
 
     def start_service(command, port):
         process = subprocess.Popen(prefix + ['exec ' + command], env=env,
                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                                    start_new_session=True)
-        for _ in range(100):
+        for _ in range(300):
             if process.poll() is not None:
                 raise RuntimeError(f'Service exited: {command}')
             try:
@@ -195,8 +190,7 @@ exec /sbin/uci.real "$@"
                     return process
             except OSError:
                 time.sleep(.1)
-        process.terminate()
-        process.wait(timeout=10)
+        stop_service(process)
         raise RuntimeError(f'Service did not listen: {command}')
 
     def stop_service(process):
@@ -228,13 +222,15 @@ exec /sbin/uci.real "$@"
                                  '-o', 'ConnectTimeout=10', '-i', str(key), '-p', '22222',
                                  'root@127.0.0.1', "printf 'AX6000_SSH_OK'"],
                                 capture_output=True, text=True, timeout=30)
-        assert result.returncode == 0 and 'AX6000_SSH_OK' in result.stdout, (result.stdout, result.stderr)
+        require(result.returncode == 0 and 'AX6000_SSH_OK' in result.stdout, (result.stdout, result.stderr))
     finally:
         stop_service(sshd)
 
+    dns = None
     if ttyd_present:
+        dns = check_mosdns(run, root, start_service, stop_service)
         import websocket
-        ttyd = start_service('/usr/bin/ttyd -i 127.0.0.1 -p 17681 -W -O /bin/login -f root', 17681)
+        ttyd = start_service('/usr/bin/ttyd -i lo -p 17681 -W -O /bin/login -f root', 17681)
         try:
             ws = websocket.create_connection('ws://127.0.0.1:17681/ws', subprotocols=['tty'],
                                              origin='http://127.0.0.1:17681', timeout=15)
@@ -255,7 +251,7 @@ exec /sbin/uci.real "$@"
                         sent = True
                     if b'AX6000_TTYD_OK' in output:
                         break
-                assert b'AX6000_TTYD_OK' in output, output.decode(errors='replace')
+                require(b'AX6000_TTYD_OK' in output, output.decode(errors='replace'))
             finally:
                 ws.close()
         finally:
@@ -264,7 +260,11 @@ exec /sbin/uci.real "$@"
                                  'lan': {'ipaddr': run('uci get network.lan.ipaddr').stdout.strip(),
                                          'dhcp_start': int(run('uci get dhcp.lan.start').stdout.strip()),
                                          'dhcp_limit': int(run('uci get dhcp.lan.limit').stdout.strip())},
-                                 'defaults': 'success, retry, idempotence and retained WAN listener cleanup',
+                                 'quick': quick,
+                                 'binary_versions': versions,
+                                 'mosdns': dns,
+                                 'defaults': 'LAN AP selection, saved PSK, idempotence, NTP and DHCP',
+                                 'bindings': 'init commands checked with and without LAN (simulated netifd/procd)',
                                  'commit_failures_rejected': failed, 'login_f_root': 'executed',
                                  'ssh': 'packaged Dropbear: authenticated key login and command on loopback',
                                  'ttyd': ('packaged ttyd: WebSocket, automatic root login and command on loopback'

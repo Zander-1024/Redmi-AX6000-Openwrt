@@ -1,143 +1,118 @@
 #!/usr/bin/env python3
-"""Fail closed on image identity, real manifests, capacity and embedded defaults."""
-import hashlib
+"""Verify the target, run the embedded defaults and publish one clean profile."""
 import json
 import shutil
+import struct
 import subprocess
 import sys
-import tarfile
 import tempfile
-from pathlib import Path, PurePosixPath
-from firmware import budget, fit_root, extract_initrd, MIB, PEB, LEB, ENV_SIZE, RECOVERY_SIZE
+from pathlib import Path
+
+from artifacts import (REPO, BUILDINFO, capacities, config_digest, profile_files, regular, seal,
+                       sha256, staging, verify_manifest, verify_runtime, verify_upstream)
+from firmware import extract_initrd
 
 tree, mode, output = Path(sys.argv[1]).resolve(), sys.argv[2], Path(sys.argv[3])
-repo = Path(__file__).resolve().parent.parent
+if config_digest() != sys.argv[4]:
+    raise SystemExit('Build inputs changed during compilation, please rebuild')
 target = tree / 'bin/targets/mediatek/filogic'
-layout = 'stock' if mode == 'stock' else 'ubootmod'
-device = 'xiaomi_redmi-router-ax6000-' + layout
+files = {key: regular(target / name) for key, name in profile_files(mode).items()}
+upstream = {f.name for f in files.values()} | BUILDINFO
+verify_upstream(target, upstream, target / 'sha256sums')
+subprocess.run(['sha256sum', '-c', '--quiet', 'sha256sums'], cwd=target, check=True)
+packages = verify_manifest(files['manifest'], mode, tree / 'tmp/.packageinfo')
 
 
-def one(pattern):
-    files = list(target.glob(pattern))
-    if len(files) != 1 or files[0].stat().st_size == 0:
-        raise SystemExit(f'Expected one nonempty {pattern}: {files}')
-    return files[0]
+def git(path, *args):
+    return subprocess.check_output(['git', '--no-optional-locks', *args], cwd=path, text=True).strip()
 
 
-manifest = one(f'*-{device}.manifest')
-packages = dict(line.split(' - ', 1) for line in manifest.read_text().splitlines())
-required = {'dropbear', 'dnsmasq', 'firewall4', 'mtd', 'ubi-utils', 'uboot-envtools'} if mode == 'recovery' else {
-    'luci-app-passwall2', 'xray-core', 'sing-box', 'hysteria', 'v2ray-core', 'v2ray-plugin',
-    'mosdns', 'geo2txt', 'v2ray-geoip', 'v2ray-geosite', 'luci-theme-argon', 'wpad-mbedtls',
-    'apk-mbedtls', 'luci-app-package-manager', 'luci-app-ddns', 'luci-app-upnp',
-    'luci-app-ttyd', 'ttyd', 'dropbear', 'dnsmasq-full', 'firewall4', 'nlbwmon', 'luci-app-nlbwmon',
-    'luci-i18n-nlbwmon-zh-cn',
-}
-required.update({'fwtool', 'jsonfilter', 'fitblk', 'fit-check-sign'})
-if mode == 'recovery':
-    required.add('kmod-mtd-rw')
-else:
-    required.update(s.removeprefix('CONFIG_PACKAGE_').removesuffix('=y')
-                    for s in (repo / '.config').read_text().splitlines()
-                    if s.startswith('CONFIG_PACKAGE_ddns-scripts') and s.endswith('=y'))
-forbidden = {'luci-app-passwall', 'luci-app-argon-config', 'opkg', 'adguardhome', 'luci-app-adguardhome'}
-if mode == 'recovery':
-    forbidden.update({'xray-core', 'sing-box', 'hysteria', 'v2ray-core', 'mosdns', 'ttyd'})
-else:
-    forbidden.add('kmod-mtd-rw')
-    forbidden.update(p for p in packages if p.startswith('wpad-basic'))
-missing, unwanted = required - packages.keys(), forbidden & packages.keys()
-if missing or unwanted:
-    raise SystemExit(f'Invalid image packages: {missing=}, {unwanted=}')
+def sources():
+    revisions = {
+        'openwrt': git(tree, 'rev-parse', 'HEAD'),
+        'configuration_git_commit': git(REPO, 'rev-parse', 'HEAD'),
+        'configuration_dirty': bool(git(REPO, 'status', '--porcelain')),
+        'configuration_inputs_sha256': config_digest(),
+        'argon': git(tree / 'package/luci-theme-argon', 'rev-parse', 'HEAD'),
+    }
+    if (tree / 'feeds.conf.default').read_bytes() != (target / 'feeds.buildinfo').read_bytes():
+        raise ValueError('Resolved build feeds differ from the pinned feed list')
+    for line in (tree / 'feeds.conf.default').read_text().splitlines():
+        if line.startswith('src-git '):
+            _, name, url = line.split()
+            actual = git(tree / 'feeds' / name, 'rev-parse', 'HEAD')
+            if actual != url.rsplit('^', 1)[1]:
+                raise ValueError(f'Unexpected revision of {name}')
+            revisions[name] = actual
+    return revisions
 
-subprocess.run(['sha256sum', '-c', 'sha256sums'], cwd=target, check=True, stdout=subprocess.DEVNULL)
-files = [manifest]
-report = {'profile': mode, 'note': 'Logical UBI data budget, before UBIFS overhead and actual bad blocks'}
-with tempfile.TemporaryDirectory() as work:
-    work = Path(work)
+
+def recovery_root(image, work, rootfs, report):
+    initrd = work / 'initrd-root'
+    extract_initrd(image, initrd)
+    modules = list((initrd / 'lib/modules').glob('*/mtd-rw.ko'))
+    if len(modules) != 1:
+        raise ValueError('Expected exactly one mtd-rw module')
+    report['mtd_rw_installed_bytes'] = regular(modules[0]).stat().st_size
+    report['initrd_regular_file_bytes'] = sum(p.stat().st_size for p in initrd.rglob('*')
+                                             if not p.is_symlink() and p.is_file())
+    for name in ('etc/uci-defaults/zzz-custom', 'etc/init.d/ttyd', 'usr/bin/ttyd', 'usr/bin/mosdns',
+                 'usr/bin/xray', 'usr/bin/sing-box', 'usr/bin/v2ray', 'usr/bin/hysteria'):
+        if (initrd / name).exists() or (initrd / name).is_symlink():
+            raise ValueError(f'Unexpected file in recovery: {name}')
+    # Repack only for the common QEMU harness. All files come from the FIT.
+    subprocess.run(['mksquashfs', str(initrd), str(rootfs), '-noappend', '-no-progress',
+                    '-processors', '1', '-comp', 'gzip'], check=True, stdout=subprocess.DEVNULL)
+
+
+def verify_sysupgrade(image, work, rootfs, report):
+    metadata = work / 'metadata.json'
+    subprocess.run([str(tree / 'staging_dir/host/bin/fwtool'), '-i', str(metadata), str(image)], check=True)
+    if json.loads(metadata.read_text())['supported_devices'] != ['xiaomi,redmi-router-ax6000-' + mode]:
+        raise ValueError('Wrong firmware device metadata')
+    with rootfs.open('rb') as stream:
+        header = stream.read(96)
+    if (header[:4] != b'hsqs' or struct.unpack_from('<H', header, 20)[0] != 4
+            or struct.unpack_from('<I', header, 12)[0] != 256 * 1024):
+        raise ValueError('Expected an XZ SquashFS with 256 KiB blocks')
+    report['squashfs'] = {'compression': 'xz', 'block_bytes': 256 * 1024,
+                          'bytes_used': struct.unpack_from('<Q', header, 40)[0]}
+
+
+report = {'profile': mode, 'note': 'Logical UBI budget before UBIFS overhead and actual bad blocks'}
+revisions = sources()
+with tempfile.TemporaryDirectory() as temp, staging(output) as stage:
+    work = Path(temp)
     rootfs = work / 'root.squashfs'
-    if mode == 'stock':
-        image = one(f'*-{device}-squashfs-sysupgrade.bin')
-        with tarfile.open(image) as archive:
-            for name, partition in (('kernel', 30 * MIB), ('root', 80 * MIB)):
-                members = [m for m in archive.getmembers() if m.isfile() and PurePosixPath(m.name).name == name]
-                assert len(members) == 1, (name, members)
-                report[name] = budget(partition, [members[0].size], 8 * MIB if name == 'root' else 0)
-                if name == 'root':
-                    rootfs.write_bytes(archive.extractfile(members[0]).read())
-    elif mode == 'ubootmod':
-        image = one(f'*-{device}-squashfs-sysupgrade.itb')
-        report['ubi'] = budget(0x7a80000, [image.stat().st_size, ENV_SIZE, ENV_SIZE, RECOVERY_SIZE], 16 * MIB)
-        offset, size = fit_root(image)
-        with image.open('rb') as src:
-            src.seek(offset)
-            rootfs.write_bytes(src.read(size))
+    report.update(capacities(files, mode, rootfs))
+    if mode == 'recovery':
+        recovery_root(files['recovery'], work, rootfs, report)
     else:
-        image = one(f'*-{device}-initramfs-recovery.itb')
-        factory = one(f'*-{device}-initramfs-factory.ubi')
-        assert image.read_bytes()[:4] == bytes.fromhex('d00dfeed')
-        assert factory.read_bytes()[:4] == b'UBI#'
-        # Factory file already contains UBI layout and padding; leave bad PEB allowance.
-        assert factory.stat().st_size <= (240 - 5) * PEB
-        assert image.stat().st_size <= RECOVERY_SIZE
-        report.update(recovery_bytes=image.stat().st_size, factory_bytes=factory.stat().st_size)
-        files += [factory, one(f'*-{device}-preloader.bin'), one(f'*-{device}-bl31-uboot.fip')]
-        assert 0 < files[-2].stat().st_size <= MIB
-        assert 0 < files[-1].stat().st_size <= 2 * MIB
-        initrd = work / 'initrd-root'
-        extract_initrd(image, initrd)
-        assert (initrd / 'etc/uci-defaults/90-ax6000-access').read_bytes() == (repo / 'files/etc/uci-defaults/90-ax6000-access').read_bytes()
-        modules = list((initrd / 'lib/modules').glob('*/mtd-rw.ko'))
-        assert len(modules) == 1 and modules[0].stat().st_size > 0
-        report['mtd_rw_installed_bytes'] = modules[0].stat().st_size
-        report['initrd_regular_file_bytes'] = sum(p.stat().st_size for p in initrd.rglob('*') if p.is_file() and not p.is_symlink())
-        for binary in ('ttyd', 'mosdns', 'xray', 'sing-box', 'v2ray', 'hysteria'):
-            assert not (initrd / 'usr/bin' / binary).exists(), binary
-        # Repack only to reuse the same QEMU/proot harness. Binaries and defaults
-        # came from the actual recovery ramdisk, not the minimal sysupgrade.
-        recovery_root = tree / 'recovery-verified-root.squashfs'
-        subprocess.run(['mksquashfs', str(initrd), str(recovery_root), '-noappend',
-                        '-no-progress', '-processors', '1', '-comp', 'gzip'],
-                       check=True, stdout=subprocess.DEVNULL)
-    files.append(image)
-    if mode != 'recovery':
-        metadata = work / 'metadata.json'
-        subprocess.run([str(tree / 'staging_dir/host/bin/fwtool'), '-i', str(metadata), str(image)], check=True)
-        assert json.loads(metadata.read_text())['supported_devices'] == ['xiaomi,redmi-router-ax6000-' + layout]
-        for name in ('90-ax6000-access', 'zzz-custom'):
-            embedded = subprocess.check_output(['unsquashfs', '-cat', str(rootfs), 'etc/uci-defaults/' + name])
-            assert embedded == (repo / 'files/etc/uci-defaults' / name).read_bytes(), name
-        # Keep only the rootfs for runtime validation in this isolated build workspace.
-        shutil.copyfile(rootfs, tree / f'{mode}-verified-root.squashfs')
-
-output.mkdir(parents=True, exist_ok=True)
-subprocess.run([sys.executable, str(repo / 'scripts/verify-runtime.py'),
-                str(tree / f'{mode}-verified-root.squashfs'), str(output / 'runtime.json')], check=True)
-for f in files:
-    shutil.copy2(f, output / f.name)
-for f in target.glob('*.buildinfo'):
-    shutil.copy2(f, output / f.name)
-for name, source in [('sources.lock', repo / 'sources.lock'), ('requested.config', tree / 'requested.config'),
-                     ('final.config', tree / '.config'), ('upstream-sha256sums', target / 'sha256sums')]:
-    shutil.copy2(source, output / name)
-revisions = {'openwrt': subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=tree, text=True).strip()}
-revisions['configuration_git_commit'] = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=repo, text=True).strip()
-revisions['configuration_dirty'] = bool(subprocess.check_output(['git', 'status', '--porcelain'], cwd=repo, text=True).strip())
-inputs = [repo / name for name in ('.config', 'sources.lock', 'diy-part1.sh')]
-inputs += [p for directory in ('files', 'configs') for p in (repo / directory).rglob('*') if p.is_file()]
-digest = hashlib.sha256()
-for source in sorted(inputs):
-    digest.update(str(source.relative_to(repo)).encode() + b'\0' + source.read_bytes() + b'\0')
-revisions['configuration_inputs_sha256'] = digest.hexdigest()
-for line in (tree / 'feeds.conf.default').read_text().splitlines():
-    if line.startswith('src-git '):
-        _, name, url = line.split()
-        actual = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=tree / 'feeds' / name, text=True).strip()
-        assert actual == url.rsplit('^', 1)[1], name
-        revisions[name] = actual
-revisions['argon'] = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=tree / 'package/luci-theme-argon', text=True).strip()
-(output / 'build-sources.json').write_text(json.dumps(revisions, indent=2) + '\n')
-(output / 'capacity.json').write_text(json.dumps(report, indent=2) + '\n')
-(output / 'SHA256SUMS').write_text(''.join(f'{hashlib.sha256(f.read_bytes()).hexdigest()}  {f.name}\n'
-                                        for f in sorted(output.iterdir()) if f.is_file() and f.name != 'SHA256SUMS'))
+        verify_sysupgrade(files['sysupgrade'], work, rootfs, report)
+    for overlay in (tree / 'files/etc').rglob('*'):
+        if overlay.is_file():
+            name = overlay.relative_to(tree / 'files').as_posix()
+            embedded = subprocess.check_output(['unsquashfs', '-cat', str(rootfs), name])
+            if embedded != overlay.read_bytes():
+                raise ValueError(f'Image overlay mismatch: {name}')
+    subprocess.run([sys.executable, str(REPO / 'scripts/verify-runtime.py'),
+                    str(rootfs), str(stage / 'runtime.json')], check=True)
+    if sources() != revisions:
+        raise ValueError('Build inputs changed during validation')
+    for name in upstream:
+        shutil.copy2(target / name, stage / name)
+    for name, source in [('sources.lock', REPO / 'sources.lock'), ('requested.config', tree / 'requested.config'),
+                         ('final.config', tree / '.config'), ('upstream-sha256sums', target / 'sha256sums')]:
+        shutil.copy2(source, stage / name)
+    (stage / 'build-sources.json').write_text(json.dumps(revisions, indent=2) + '\n')
+    (stage / 'capacity.json').write_text(json.dumps(report, indent=2) + '\n')
+    # Bind the reusable DHCP-test root to the exact image that passed QEMU.
+    runtime = json.loads((stage / 'runtime.json').read_text())
+    runtime['tested_root_sha256'] = sha256(rootfs)
+    tested_image = files['recovery' if mode == 'recovery' else 'sysupgrade']
+    runtime['tested_image_sha256'] = sha256(tested_image)
+    verify_runtime(runtime, mode, tested_image, packages)
+    (stage / 'runtime.json').write_text(json.dumps(runtime, indent=2) + '\n')
+    seal(stage)
+    shutil.copyfile(rootfs, tree / f'{mode}-verified-root.squashfs')
 print(json.dumps(report, indent=2))

@@ -1,12 +1,10 @@
 #!/usr/bin/env bash
+# Compatibility entry point for callers of the original packaging script.
 set -euo pipefail
-output=${1:?Expected build output directory}
 src=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
-python3 "$src/scripts/bundle.py" "$output"
-mkdir -p "$output/release"
-for profile in stock ubootmod migration; do
-    (cd "$output/$profile" && sha256sum -c SHA256SUMS)
-    tar -czf "$output/release/ax6000-$profile.tar.gz" -C "$output/$profile" .
-done
-cp "$src/docs/ubootmod.md" "$output/release/migration-and-recovery.md"
-(cd "$output/release" && sha256sum ax6000-*.tar.gz migration-and-recovery.md > SHA256SUMS)
+export BUILD_OUTPUT=${1:?Expected build output directory}
+# Standalone callers may not have the builder's /work volume.
+if [[ -z "${OPENWRT_TREE:-}" && ! -d /work ]]; then
+    export OPENWRT_TREE="$BUILD_OUTPUT/openwrt"
+fi
+exec bash "$src/scripts/build.sh" package

@@ -36,3 +36,19 @@ class CapacityTests(unittest.TestCase):
             report = budget(partition, [MIB])
             self.assertEqual(report['bad_block_reserve_pebs'], 20)
             self.assertEqual(report['metadata_reserve_pebs'], 6)
+
+    def test_growth_accounts_for_partial_last_leb(self):
+        for size in (1, LEB - 1, LEB, LEB + 1, 74354998):
+            payloads = [size, ENV_SIZE, ENV_SIZE, RECOVERY_SIZE]
+            report = budget(0x7a80000, payloads, 16 * MIB)
+            self.assertEqual(size + report['payload_growth_limit_bytes'], 85073920)
+            payloads[0] += report['payload_growth_limit_bytes']
+            self.assertEqual(budget(0x7a80000, payloads, 16 * MIB)['payload_growth_limit_bytes'], 0)
+            payloads[0] += 1
+            with self.assertRaises(ValueError):
+                budget(0x7a80000, payloads, 16 * MIB)
+
+    def test_invalid_geometry(self):
+        for partition, sizes, minimum in ((PEB + 1, [1], 0), (80 * MIB, [], 0), (80 * MIB, [1], -1)):
+            with self.assertRaises(ValueError):
+                budget(partition, sizes, minimum)

@@ -1,5 +1,11 @@
 # Redmi AX6000 迁移到 OpenWrt U-Boot 与恢复
 
+**已运行官方 ubootmod 且只做日常升级时，请跳过迁移流程。** 在当前 OpenWrt 执行
+`cat /tmp/sysinfo/board_name`。只有返回 `xiaomi,redmi-router-ax6000-ubootmod` 且确认使用官方布局，
+才选 `ax6000-ubootmod.tar.gz` 内的 `*-ubootmod-squashfs-sysupgrade.itb`。
+先离机备份、校验归档和内容，再通过 LuCI 正常升级。命令行可用 `sysupgrade -T /tmp/实际文件名` 预检。
+设备标识不符或校验失败时应停止，切勿强刷。普通升级无需迁移包、重写引导程序或重建分区。
+
 适用于 **MediaTek Redmi Router AX6000（RB06）**，从已正常运行的本项目 OpenWrt stock 布局迁移到
 OpenWrt 官方 `xiaomi_redmi-router-ax6000-ubootmod`。不适用于 Qualcomm 小米 AX6000、小米 OEM 系统直接刷入，
 也不适用于 hanwckf、闭源 Web U-Boot 或其他扩容方案。迁移会清空 OpenWrt 配置和数据，并替换 BL2/FIP。
@@ -16,21 +22,21 @@ OpenWrt 官方 `xiaomi_redmi-router-ax6000-ubootmod`。不适用于 Qualcomm 小
 | stock | `ubi_kernel` 30 MiB；`ubi` 80 MiB | 扣除保守 UBI 元数据和坏块预留，至少 8 MiB 逻辑数据容量 |
 | 官方 ubootmod | 从 `0x580000` 开始的 `ubi`，122.5 MiB | 两个 1 MiB 环境卷、16 MiB 恢复卷、正式 FIT、UBI 预留之外，至少 16 MiB 逻辑数据容量 |
 
-stock 不能用 128 MiB NAND 总容量衡量根分区余量。上一轮实测整包为 69.35 MiB、root 负载约 65.04 MiB，
-旧模型曾估算剩余 10.29 MiB；按整片 NAND 和 fastmap 修正后为 9.20 MiB，尚未扣 UBIFS 开销。nlbwmon 整轮增加仅 40 KiB；
-主要空间来自保留的 Xray、Sing-box、V2Ray、Hysteria、MosDNS 和规则数据，不能将涨幅归因于流量统计。
-没有更早镜像及 manifest，尚不能断言从四五十 MB 增长的逐项原因。
+2026-12-13 本地构建的 ubootmod 镜像为 57.52 MiB，预计剩余 39.60 MiB 逻辑数据容量。
+stock 镜像为 55.96 MiB，根分区预计剩余 22.64 MiB。两者都使用 Xray，未内置 Sing-box。
+每次发布以包内 `capacity.json` 为准。实际坏块和 UBIFS 开销会影响 `df` 结果。
+两个布局都只有 512 MiB RAM，升级前需留出暂存镜像的空间，不要在线替换大型代理核心。
 
-如果想保留 stock，可先评估删除未使用的独立 V2Ray core、Hysteria 或冗余规则集；
-本轮按原选择保留全部核心，没有擅自删减。ubootmod 扩大的是存储空间，不增加 512 MiB RAM，
-仍须限制日志、数据库、列表及更新缓存；默认不在内置闪存在线替换大核心。
-
-每个新包的 `capacity.json` 给出本次镜像的预算。它不是设备刷机后的 `df`，实际坏块和 UBIFS 开销会减少可用空间。
+构建会读取 FIT 内部的设备树核对机型及 UBI 区间，逐项检查内核、设备树和文件系统或 ramdisk 的哈希。
+factory UBI 的两份卷表、各块头部 CRC 及 kernel 卷内容必须与本次恢复 FIT 匹配。
+迁移脚本在任何写入前检查恢复 FIT 不超过 16 MiB、factory 不超过 28,311,552 字节且按 128 KiB 对齐、
+正式 FIT 不超过 85,073,920 字节。还会核对 BL2 的 SPI NAND 头、FIP 文件头和两者的分区上限。
+安装时还会检查实机 UBI 可用块。
 
 ## 获取匹配的文件
 
 在仓库执行 `./scripts/ci-local.sh all`，或运行 GitHub Actions 的 **Build OpenWrt**。
-两者使用同一锁文件和构建驱动，先编译 stock，再编译完整 ubootmod，最后编译精简 recovery。
+两者使用同一锁文件和构建驱动，先编译完整 ubootmod，再编译 stock，最后编译精简 recovery。
 Docker 镜像保存编译依赖，`ax6000-openwrt-build` 卷保存源码与缓存，`build-output` 保存交付文件；
 宿主不需要安装 OpenWrt 编译工具。初次构建需要下载源码、工具链与包，可能耗时数小时。
 
@@ -47,7 +53,9 @@ cd migration
 sha256sum -c SHA256SUMS
 ```
 
-所有镜像必须来自同一次通过门禁的构建；不要混搭第三方 preloader、FIP、内核模块或不同版本 recovery。
+使用同一批通过检查的镜像。不要混搭第三方 preloader、FIP、内核模块或不同版本的 recovery。
+校验清单必须逐一覆盖 `bundle.json` 和五个镜像。清单中的条目必须是本目录普通文件，禁止重复路径或符号链接。校验和用于发现内容变化，
+下载前仍需确认发布来源可信。
 精简恢复系统不含代理核心、MosDNS、LuCI、ttyd，只保留迁移、SSH、DHCP、无线及官方内核模块。
 它沿用 `192.168.10.1/24`、双频 SSID `Openwrt` / `Openwrt5G`、密码 `12345678`；请在正式系统初始化后改密。
 引导程序的 TFTP 地址仍是 `192.168.1.1` / `192.168.1.254`，与 Linux 启动后的管理地址不同。
@@ -68,7 +76,7 @@ sh /tmp/ax6000-migrate.sh backup /tmp/ax6000-stock-backup
 ```
 
 脚本按分区标签、大小、擦除块、页大小、DTS 地址核对并备份 BL2、Nvram、Bdata、Factory、FIP，
-另保存配置归档与分区表。备份目录含本机 MAC、校准与配置机密，权限为仅所有者访问，不上传公开仓库。
+另保存配置归档与分区表。八个文件的校验项都需要保留。备份目录含本机 MAC、校准与配置机密，权限为仅所有者访问，不上传公开仓库。
 这份备份不包含整片 NAND、OOB 或所有坏块映射信息，不能等同于完整编程器备份。
 
 回到电脑，把备份复制出来并校验，至少另存一份：

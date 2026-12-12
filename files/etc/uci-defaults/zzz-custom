@@ -11,7 +11,7 @@ set_options() {
     local assignment
     for assignment in "$@"; do
         uci set "$assignment" || {
-            echo "zzz-custom: cannot set $assignment" >&2
+            echo "zzz-custom: cannot set ${assignment%%=*}" >&2
             return 1
         }
     done
@@ -68,15 +68,33 @@ for option in dns_mode use_gfw_list chn_list tcp_proxy_mode udp_proxy_mode; do
     delete_option "passwall2.@global[0].$option" || exit 1
 done
 delete_option 'passwall2.@global_forwarding[0].use_nft' || exit 1
+# Clear the actual scheduled geodata trigger on retained configurations. Keep
+# the databases in SquashFS and avoid writing full replacements to overlay.
+delete_option 'passwall2.@global_rules[0].update_week_mode' || exit 1
 
 # rulenode is a real PW2 virtual shunt, not an invented proxy server. Preserve
 # PW1's private -> GFW -> China -> default precedence and TCP 80/443, UDP-all
 # interception scope. Both protocols' unmatched traffic stays direct.
-# The user must assign a real outbound to the GFW rule before enabling PW2.
+# Retain a selected server on upgrades, but not a dangling reference, a
+# virtual node, or the upstream example. Keep the master switch off.
+gfw_node=$(uci -q get passwall2.rulenode.ax6000_gfw)
+case "$gfw_node" in
+    ''|*[!0-9a-zA-Z_]*|rulenode) gfw_node=_direct ;;
+    *)
+        if [ "$(uci -q get "passwall2.$gfw_node")" != nodes ] ||
+           [ "$(uci -q get "passwall2.$gfw_node.type")" != Xray ] ||
+           [ -z "$(uci -q get "passwall2.$gfw_node.address")" ]; then
+            gfw_node=_direct
+        fi
+        ;;
+esac
 set_options \
     'passwall2.@global[0].enabled=0' \
     'passwall2.@global[0].socks_enabled=0' \
     'passwall2.@global[0].acl_enable=0' \
+    'passwall2.@global[0].log_node=0' \
+    'passwall2.@global[0].loglevel=error' \
+    'passwall2.@global[0].node_socks_bind_local=1' \
     'passwall2.@global[0].node=rulenode' \
     'passwall2.@global_forwarding[0].prefer_nft=1' \
     'passwall2.@global_forwarding[0].tcp_redir_ports=80,443' \
@@ -92,7 +110,7 @@ set_options \
     'passwall2.rulenode.shunt_group=AX6000' \
     'passwall2.rulenode.ax6000_private=_direct' \
     'passwall2.rulenode.ax6000_cn=_direct' \
-    'passwall2.rulenode.ax6000_gfw=_direct' \
+    "passwall2.rulenode.ax6000_gfw=$gfw_node" \
     'passwall2.ax6000_private=shunt_rules' \
     'passwall2.ax6000_private.remarks=Private direct' \
     'passwall2.ax6000_private.group=AX6000' \
@@ -114,10 +132,54 @@ uci commit passwall2 || exit 1
 # Local upstream for PW2 only. Use direct detour to reach this router's MosDNS,
 # not a proxy server's loopback. Leave ordinary dnsmasq/WAN DNS intact while
 # PW2 is disabled; MosDNS must not compete for DNS redirection.
+# A domain-specific forwarder alone cannot resolve ordinary WAN names.
+has_general_upstream() (
+    set -f
+    for server in $1; do
+        case "$server" in
+            '127.0.0.1#5335') continue ;;
+            /#/?*|[!/]*) return 0 ;;
+        esac
+    done
+    return 1
+)
+
+# Remove only the stale local upstream. A single option and a UCI list
+# require different deletion methods. Keep other servers and local zones.
+upstreams=$(uci -q get 'dhcp.@dnsmasq[0].server')
+case " $upstreams " in
+    *" 127.0.0.1#5335 "*)
+        if ! has_general_upstream "$upstreams"; then
+            delete_option 'dhcp.@dnsmasq[0].noresolv' || exit 1
+            set_options 'dhcp.@dnsmasq[0].resolvfile=/tmp/resolv.conf.d/resolv.conf.auto' || exit 1
+        fi
+        if [ "$upstreams" = '127.0.0.1#5335' ]; then
+            delete_option 'dhcp.@dnsmasq[0].server' || exit 1
+        else
+            uci del_list 'dhcp.@dnsmasq[0].server=127.0.0.1#5335' || exit 1
+        fi
+        uci commit dhcp || exit 1
+        ;;
+esac
+# Use the generated profile to keep these limits effective on upgrades too.
 set_options \
     'mosdns.config.enabled=1' \
+    'mosdns.config.configfile=/var/etc/mosdns.json' \
     'mosdns.config.listen_address=127.0.0.1' \
     'mosdns.config.listen_port=5335' \
+    'mosdns.config.listen_port_api=9091' \
+    'mosdns.config.log_level=error' \
+    'mosdns.config.log_file=/var/log/mosdns.log' \
+    'mosdns.config.log_size=1' \
+    'mosdns.config.cache=1' \
+    'mosdns.config.cache_size=4096' \
+    'mosdns.config.lazy_cache_ttl=86400' \
+    'mosdns.config.prefetch=0' \
+    'mosdns.config.dump_file=0' \
+    'mosdns.config.stats_collector=1' \
+    'mosdns.config.stats_capacity=512' \
+    'mosdns.config.stats_dump_file=0' \
+    'mosdns.config.geo_auto_update=0' \
     'mosdns.config.enable_pipeline=1' \
     'mosdns.config.adblock=1' \
     'mosdns.config.ad_source=geosite.dat' \

@@ -98,7 +98,26 @@ case "$action" in
     *) [ "$#" -ge 1 ] || fail '缺少 bundle 目录'; bundle=$1; shift;;
 esac
 bundle=$(CDPATH='' cd -- "$bundle" && pwd)
-[ -s "$bundle/SHA256SUMS" ] && [ -s "$bundle/bundle.json" ] || fail '迁移包不完整'
+check_member() {
+    [ -f "$1/$2" ] && [ -s "$1/$2" ] && [ ! -L "$1/$2" ] || fail "缺少普通文件 $2"
+    awk -v name="$2" '$2 == name { n++ } END { exit n != 1 }' "$1/SHA256SUMS" ||
+        fail "$2 没有唯一校验项"
+}
+check_list() {
+    [ -f "$1/SHA256SUMS" ] && [ ! -L "$1/SHA256SUMS" ] || fail '缺少校验清单'
+    # BusyBox verifies the lines it receives. Reject malformed, duplicate or
+    # out-of-directory entries before reading any listed file.
+    awk 'NF != 2 || length($1) != 64 || $1 ~ /[^0-9a-f]/ || $2 ~ /[\/\\]/ ||
+         $2 ~ /^[.-]/ || $0 != $1 "  " $2 || seen[$2]++ { exit 1 }' "$1/SHA256SUMS" ||
+        fail '校验清单格式错误或条目重复'
+    # Check every path before sha256sum opens even an optional entry.
+    while IFS=' ' read -r _ member || [ -n "$member" ]; do
+        [ -f "$1/$member" ] && [ -s "$1/$member" ] && [ ! -L "$1/$member" ] ||
+            fail "校验项必须是本目录普通文件 $member"
+    done < "$1/SHA256SUMS"
+}
+check_list "$bundle"
+check_member "$bundle" bundle.json
 (cd "$bundle" && sha256sum -c SHA256SUMS) || fail '迁移包校验失败'
 value() { jsonfilter -i "$bundle/bundle.json" -e "@.$1"; }
 [ "$(value schema)" = 1 ] && [ "$(value board)" = xiaomi,redmi-router-ax6000-ubootmod ] || fail '迁移包机型/格式不符'
@@ -113,9 +132,7 @@ artifact() {
         fip:*-xiaomi_redmi-router-ax6000-ubootmod-bl31-uboot.fip) ;;
         *) fail "镜像用途或机型不符：$name";;
     esac
-    [ -s "$bundle/$name" ] && [ ! -L "$bundle/$name" ] || fail "缺少镜像 $name"
-    # Require this exact file to be covered, even if the checksum list is truncated.
-    awk -v name="$name" '$2 == name { n++ } END { exit n != 1 }' "$bundle/SHA256SUMS" || fail "$name 没有唯一校验项"
+    check_member "$bundle" "$name"
     printf '%s\n' "$bundle/$name"
 }
 image=$(artifact sysupgrade)
@@ -124,9 +141,16 @@ factory_image=$(artifact factory)
 bl2_image=$(artifact bl2)
 fip_image=$(artifact fip)
 [ "$(wc -c < "$recovery")" -le 16777216 ] || fail '恢复 FIT 超过 16 MiB'
-[ "$(wc -c < "$factory_image")" -le 30801920 ] || fail 'factory UBI 超过 stock 迁移预算'
+# Mirror scripts/firmware.py before any formatting. The factory file includes
+# both layout PEBs. Reserve 20 bad + 4 additional metadata PEBs outside it.
+factory_size=$(wc -c < "$factory_image")
+[ "$factory_size" -le 28311552 ] && [ $((factory_size % 131072)) -eq 0 ] || fail 'factory UBI 超过 stock 迁移预算或未按擦除块对齐'
+# 980 PEBs minus 26 reserves, 2 x 9 env LEBs, 133 recovery and 133 data LEBs.
+[ "$(wc -c < "$image")" -le 85073920 ] || fail '正式 FIT 超过 ubootmod 预算'
 [ "$(wc -c < "$bl2_image")" -le 1048576 ] || fail 'BL2 超过分区大小'
 [ "$(wc -c < "$fip_image")" -le 2097152 ] || fail 'FIP 超过分区大小'
+[ "$(hexdump -n 8 -v -e '1/1 "%02x"' "$bl2_image")" = 5350494e414e4421 ] || fail 'BL2 头不符合 SPI NAND 格式'
+[ "$(hexdump -n 4 -v -e '1/1 "%02x"' "$fip_image")" = 010064aa ] || fail 'FIP 头不符'
 [ "$(hexdump -n 4 -v -e '1/1 "%02x"' "$factory_image")" = 55424923 ] || fail 'factory 不是 UBI 格式'
 for fit in "$image" "$recovery"; do
     [ "$(hexdump -n 4 -v -e '1/1 "%02x"' "$fit")" = d00dfeed ] || fail '镜像不是 FIT 格式'
@@ -136,12 +160,15 @@ available=$(awk '/^MemAvailable:/ { print $2 }' /proc/meminfo)
 
 check_backup() {
     [ -d "$backup" ] || fail '备份目录不存在'
+    check_list "$backup"
+    for member in mtd.txt device-info.txt sysupgrade.tar.gz BL2.bin Nvram.bin Bdata.bin Factory.bin FIP.bin; do
+        check_member "$backup" "$member"
+    done
     (cd "$backup" && sha256sum -c SHA256SUMS) || fail '原始备份校验失败'
     grep -Fxq 'board=xiaomi,redmi-router-ax6000-stock' "$backup/device-info.txt" || fail '备份不是迁移前的 stock 备份'
     for entry in BL2:1048576 Nvram:262144 Bdata:262144 Factory:2097152 FIP:2097152; do
         label=${entry%:*}; bytes=${entry#*:}
         [ "$(wc -c < "$backup/$label.bin")" -eq "$bytes" ] || fail "$label 备份长度错误"
-        awk -v name="$label.bin" '$2 == name { n++ } END { exit n != 1 }' "$backup/SHA256SUMS" || fail "$label 缺少校验项"
     done
     # Nvram can change on boot. Factory + Bdata must still identify this device.
     for entry in "Factory:$factory" "Bdata:$bdata"; do

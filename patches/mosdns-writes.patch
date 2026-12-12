@@ -1,0 +1,32 @@
+--- a/etc/init.d/mosdns
++++ b/etc/init.d/mosdns
+@@ -744,7 +744,10 @@
+ 
+ 	# init dump_file
+ 	[ "$dump_file" -eq 1 ] && [ ! -f $DUMP_FILE ] && cp -a $DUMP_FILE_DEFAULT $DUMP_FILE
+-	[ "$dump_file" -eq 0 ] && \cp -a $DUMP_FILE_DEFAULT $DUMP_FILE
++	# Do not create an overlay copy of the empty cache on every start.
++	if [ "$dump_file" -eq 0 ] && [ -f "$DUMP_FILE" ] && ! cmp -s "$DUMP_FILE_DEFAULT" "$DUMP_FILE"; then
++		cp -a "$DUMP_FILE_DEFAULT" "$DUMP_FILE"
++	fi
+ 	[ "$stats_dump_file" -eq 0 ] && rm -f $STATS_DUMP_FILE
+ }
+ 
+@@ -816,13 +819,14 @@
+ }
+ 
+ setcron() {
+-	sed -i '/mosdns.uc/d' $CRON_FILE 2>/dev/null
+-	[ "$geo_auto_update" -eq 1 ] && echo "0 $geo_update_day_time * * $geo_update_week_time /usr/share/mosdns/mosdns.uc update" >> $CRON_FILE
++	[ "$geo_auto_update" -eq 1 ] || return 0
++	echo "0 $geo_update_day_time * * $geo_update_week_time /usr/share/mosdns/mosdns.uc update" >> $CRON_FILE
+ 	crontab $CRON_FILE
+ }
+ 
+ delcron() {
+-	sed -i '/mosdns.uc/d' $CRON_FILE 2>/dev/null
++	grep -qF '/usr/share/mosdns/mosdns.uc update' "$CRON_FILE" 2>/dev/null || return 0
++	sed -i '\|/usr/share/mosdns/mosdns\.uc update|d' "$CRON_FILE"
+ 	crontab $CRON_FILE
+ }
+ 

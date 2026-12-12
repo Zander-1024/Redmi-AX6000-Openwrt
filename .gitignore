@@ -1,5 +1,5 @@
 /build-output/
 /firmware/
-/openwrt/
+/openwrt
 __pycache__/
 *.pyc
