@@ -158,6 +158,9 @@ def verify_runtime(runtime, mode, image, packages):
         commits.update({'ttyd', 'luci', 'firewall', 'passwall', 'passwall2', 'mosdns', 'nlbwmon'})
         if not runtime.get('mosdns', {}).get('ad_rule_lines'):
             raise ValueError(f'{mode}: missing MosDNS runtime checks')
+        if runtime.get('passwall2_shunt') != {'type': 'Xray', 'protocol': '_shunt',
+                                             'write_ipset_direct': '0', 'enable_geoview_ip': '0'}:
+            raise ValueError(f'{mode}: unverified Xray shunt or early IP bypass')
         # MosDNS prints its release suffix. Xray and v2ray-plugin print only
         # their upstream version, without OpenWrt's APK revision.
         versions = {name: packages[name].rsplit('-r', 1)[0] for name in ('xray-core', 'v2ray-plugin')}

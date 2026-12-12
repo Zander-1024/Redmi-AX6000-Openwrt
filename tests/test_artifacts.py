@@ -124,12 +124,16 @@ class ArtifactTests(unittest.TestCase):
         image.write_bytes(b'image')
         packages = {'xray-core': '1.0-r1', 'v2ray-plugin': '2.0-r2', 'mosdns': '3.0-r15'}
         versions = {'xray-core': '1.0', 'v2ray-plugin': '2.0', 'mosdns': '3.0-r15'}
+        shunt = {'type': 'Xray', 'protocol': '_shunt', 'write_ipset_direct': '0', 'enable_geoview_ip': '0'}
         runtime = {'quick': False, 'lan': {'ipaddr': '192.168.10.1/24'}, 'tested_image_sha256': sha256(image),
+                   'passwall2_shunt': shunt,
                    'tested_root_sha256': '0' * 64, 'binary_versions': versions, 'mosdns': {'ad_rule_lines': 10},
                    'commit_failures_rejected': ['network', 'dhcp', 'dropbear', 'system', 'wireless', 'ttyd',
                                                 'luci', 'firewall', 'passwall', 'passwall2', 'mosdns', 'nlbwmon']}
         verify_runtime(runtime, 'ubootmod', image, packages)
         for change in [{'quick': True}, {'tested_image_sha256': '0' * 64}, {'commit_failures_rejected': []},
+                       {'passwall2_shunt': {}}, {'passwall2_shunt': shunt | {'write_ipset_direct': '1'}},
+                       {'passwall2_shunt': shunt | {'enable_geoview_ip': '1'}},
                        {'binary_versions': versions | {'xray-core': '0.1'}}, {'binary_versions': {}}]:
             with self.subTest(change=change), self.assertRaises(ValueError):
                 verify_runtime(runtime | change, 'ubootmod', image, packages)

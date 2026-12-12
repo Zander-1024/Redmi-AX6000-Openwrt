@@ -180,8 +180,11 @@ config nodes 'retained'
 """)
     run("""uci set firewall.passwall=include
 uci set firewall.passwall.path=/var/etc/passwall.include
+uci set firewall.passwall2.reload=1
 uci commit firewall
 uci set 'passwall2.@global_rules[0].update_week_mode=7'
+uci set passwall2.rulenode.write_ipset_direct=1
+uci set passwall2.rulenode.enable_geoview_ip=1
 uci set passwall2.rulenode.ax6000_gfw=missing
 uci set passwall2.rulenode.type=sing-box
 uci commit passwall2
@@ -197,11 +200,14 @@ uci commit mosdns
     check_options(run, {
         'luci.main.lang': 'zh_cn', 'luci.main.mediaurlbase': '/luci-static/argon',
         'firewall.@defaults[0].flow_offloading': '1', 'firewall.@defaults[0].flow_offloading_hw': '1',
+        'firewall.passwall2.path': '/var/etc/passwall2.include',
         'passwall.@global[0].enabled': '0', 'passwall.retained.address': 'node.invalid',
         'passwall2.@global[0].enabled': '0', 'passwall2.@global[0].acl_enable': '0',
         'passwall2.@global[0].socks_enabled': '0', 'passwall2.@global[0].log_node': '0',
         'passwall2.@global[0].node': 'rulenode', 'passwall2.rulenode.type': 'Xray',
         'passwall2.rulenode.default_node': '_direct',
+        'passwall2.rulenode.write_ipset_direct': '0',
+        'passwall2.rulenode.enable_geoview_ip': '0',
         'passwall2.rulenode.ax6000_gfw': '_direct', 'passwall2.ax6000_gfw.domain_list': 'geosite:gfw',
         'passwall2.@global_forwarding[0].tcp_redir_ports': '80,443',
         'passwall2.@global_forwarding[0].udp_redir_ports': '1:65535',
@@ -214,7 +220,8 @@ uci commit mosdns
         'nlbwmon.@nlbwmon[0].database_limit': '10000', 'nlbwmon.@nlbwmon[0].database_generations': '3',
         'nlbwmon.@nlbwmon[0].database_prealloc': '0', 'nlbwmon.@nlbwmon[0].database_compress': '1',
         'nlbwmon.@nlbwmon[0].refresh_interval': '30s', 'nlbwmon.@nlbwmon[0].commit_interval': '24h',
-    }, ['firewall.passwall', 'passwall2.examplenode', 'passwall2.@global_rules[0].update_week_mode',
+    }, ['firewall.passwall', 'firewall.passwall2.reload', 'passwall2.examplenode',
+        'passwall2.@global_rules[0].update_week_mode',
         'dhcp.@dnsmasq[0].noresolv', 'dhcp.@dnsmasq[0].server'])
     plugin_packages = ['luci', 'firewall', 'passwall', 'passwall2', 'mosdns', 'nlbwmon']
     if (root / 'etc/config/ucitrack').exists():

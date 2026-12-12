@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Optional isolated Docker smoke test. Requires ARM64 binfmt for chroot."""
+import base64
 import contextlib
 import http.client
 import json
@@ -13,6 +14,7 @@ import subprocess
 import sys
 import time
 import urllib.parse
+import uuid
 from pathlib import Path
 
 from artifacts import sha256
@@ -109,13 +111,68 @@ def loopback_proxy():
 
 
 def generate_xray():
-    data = dict(flag='acl_default', loglevel='error', node='rulenode', local_socks_address='127.0.0.1',
-                local_socks_port='11070', dns_listen_port='15353', direct_dns_udp_server='127.0.0.1',
-                direct_dns_udp_port='15354', direct_dns_query_strategy='UseIP', remote_dns_udp_server='127.0.0.1',
-                remote_dns_udp_port='5335', remote_dns_query_strategy='UseIPv4', remote_dns_detour='direct')
-    run('lua /usr/lib/lua/luci/passwall2/util_xray.lua gen_config ' + shlex.quote(json.dumps(data)) +
-        ' > /tmp/xray.json')
-    return json.loads((ROOT / 'tmp/xray.json').read_text())['routing']['rules']
+    # Exercise the same shell wrapper, Lua generator and Xray config check
+    # as PassWall 2. Intercept process creation so Python owns the test server.
+    run("""set +e
+set -- probe
+. /usr/share/passwall2/app.sh || exit 1
+set -- probe
+. /usr/share/passwall2/nftables.sh || exit 1
+QUEUE_RUN=1
+nftflag=1
+DIRECT_DNS_PROTO=udp
+DIRECT_DNS_SERVER=127.0.0.1
+DIRECT_DNS_PORT=15354
+ln_run() { [ "$3" = xray ] || exit 1; }
+run_ipset_dns_server() { echo 'Unexpected direct DNS IP whitelist' >&2; exit 1; }
+gen_nftset() { echo 'Unexpected early IP bypass rule' >&2; exit 1; }
+run_xray flag=acl_default node=rulenode config_file=/tmp/xray.json socks_address=127.0.0.1 socks_port=11070 \\
+    dns_listen_port=15353 direct_dns_query_strategy=UseIP remote_dns_protocol=udp \\
+    remote_dns_udp_server=127.0.0.1 remote_dns_udp_port=5335 remote_dns_query_strategy=UseIPv4 remote_dns_detour=direct || exit 1
+gen_shunt_list rulenode test4 test6 || exit 1
+[ -z "$test4$test6" ]
+""")
+    return json.loads((ROOT / 'tmp/xray.json').read_text())
+
+
+def selected_outbound(config):
+    tags = [rule['outboundTag'] for rule in config['routing']['rules'] if rule.get('domains') == ['geosite:gfw']]
+    require(len(tags) == 1 and tags[0].startswith('ax6000_gfw:'), 'Selected Xray server was lost')
+    matches = [out for out in config['outbounds'] if out['tag'] == tags[0]]
+    require(len(matches) == 1, 'Expected exactly one selected outbound')
+    return matches[0]
+
+
+def check_import():
+    """Reimport local samples when saved subscription preferences name the removed core."""
+    run("""for key in vmess_type vless_type trojan_type ss_type hysteria2_type; do
+    uci set "passwall2.@global_subscribe[0].$key=sing-box"
+done
+uci commit passwall2""")
+    ident = str(uuid.uuid4())
+    password = secrets.token_urlsafe(16)
+    vmess = json.dumps(dict(v='2', ps='vmess', add='192.0.2.111', port='1443', id=ident,
+                            aid='0', net='tcp', type='none', host='', path='', tls=''))
+    cred = base64.b64encode(f'aes-128-gcm:{password}'.encode()).decode()
+    samples = {
+        'vmess': 'vmess://' + base64.b64encode(vmess.encode()).decode(),
+        'vless': f'vless://{ident}@192.0.2.112:1443?encryption=none&security=tls&sni=sample.example.org&type=tcp#vless',
+        'trojan': f'trojan://{password}@192.0.2.113:443?security=tls&sni=sample.example.org#trojan',
+        'shadowsocks': f'ss://{cred}@192.0.2.114:8388#ss',
+        'hysteria2': f'hysteria2://{password}@192.0.2.115:443?sni=sample.example.org#hy2',
+    }
+    (ROOT / 'tmp/links.conf').write_text('\n'.join(samples.values()) + '\n')
+    run('lua /usr/share/passwall2/subscribe.lua add offline')
+    expected = {f'192.0.2.{i}': proto for i, proto in enumerate(samples, 111)}
+    nodes = re.findall(r"^passwall2\.(\w+)\.address='(192\.0\.2\.\d+)'", run('uci show passwall2'), re.M)
+    require(len(nodes) == len(samples) and {ip for _, ip in nodes} == expected.keys(), 'Incomplete node import')
+    for node, address in nodes:
+        require(run(f'uci get passwall2.{node}.type').strip() == 'Xray', 'Unexpected imported core')
+        require(run(f'uci get passwall2.{node}.protocol').strip() == expected[address], 'Wrong imported protocol')
+        run(f'uci set passwall2.rulenode.ax6000_gfw={node}; uci commit passwall2')
+        outbound = selected_outbound(generate_xray())
+        require(json.dumps(address) in json.dumps(outbound), 'Wrong imported outbound address')
+    print('Xray import and configuration tests passed:', ', '.join(samples))
 
 
 def check_selected_node():
@@ -133,9 +190,7 @@ uci set passwall2.localtest.port={dest.getsockname()[1]}
 uci set passwall2.rulenode.ax6000_gfw=localtest
 uci commit passwall2
 /bin/sh /etc/uci-defaults/zzz-custom""")
-        rules = generate_xray()
-        gfw = [r['outboundTag'] for r in rules if r.get('domains') == ['geosite:gfw']]
-        require(len(gfw) == 1 and gfw[0].startswith('ax6000_gfw:'), 'Selected Xray server was lost')
+        selected_outbound(generate_xray())
         with service('/usr/bin/xray run -c /tmp/xray.json', 11070):
             loopback_proxy()
             with socket.create_connection(('127.0.0.1', 11070), timeout=15) as client, client.makefile('rb') as reply:
@@ -158,7 +213,7 @@ uci commit passwall2
 
 
 def check_xray():
-    rules = generate_xray()
+    rules = generate_xray()['routing']['rules']
     geo = [(key, r[key], r['outboundTag']) for r in rules for key in ('ip', 'domains') if key in r]
     require(geo == [('ip', ['geoip:private'], 'direct'), ('domains', ['geosite:gfw'], 'direct'),
                     ('domains', ['geosite:cn'], 'direct'), ('ip', ['geoip:cn'], 'direct')]
@@ -217,6 +272,7 @@ def main(profile):
             with service('/usr/sbin/uhttpd -f -h /www -p 127.0.0.1:18080 -x /cgi-bin -u /ubus -t 60', 18080):
                 check_luci()
             check_selected_node()
+            check_import()
 
 
 if __name__ == '__main__':

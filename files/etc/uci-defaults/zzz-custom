@@ -31,6 +31,11 @@ uci commit luci || exit 1
 set_options \
     'firewall.@defaults[0].flow_offloading=1' \
     'firewall.@defaults[0].flow_offloading_hw=1' || exit 1
+# This release provides /sbin/fw3 as a symlink to fw4. PassWall 2 sees
+# the alias and sets the unsupported fw3 reload flag on its own include.
+if [ "$(uci -q get firewall.passwall2.path)" = /var/etc/passwall2.include ]; then
+    delete_option firewall.passwall2.reload || exit 1
+fi
 uci commit firewall || exit 1
 
 # A config-preserving sysupgrade can retain the old client and its fw4/ucitrack
@@ -75,8 +80,7 @@ delete_option 'passwall2.@global_rules[0].update_week_mode' || exit 1
 # rulenode is a real PW2 virtual shunt, not an invented proxy server. Preserve
 # PW1's private -> GFW -> China -> default precedence and TCP 80/443, UDP-all
 # interception scope. Both protocols' unmatched traffic stays direct.
-# Retain a selected server on upgrades, but not a dangling reference, a
-# virtual node, or the upstream example. Keep the master switch off.
+# Retain a selected server on upgrades. Keep the master switch off.
 gfw_node=$(uci -q get passwall2.rulenode.ax6000_gfw)
 case "$gfw_node" in
     ''|*[!0-9a-zA-Z_]*|rulenode) gfw_node=_direct ;;
@@ -88,6 +92,9 @@ case "$gfw_node" in
         fi
         ;;
 esac
+# A direct DNS answer can share its address with a proxied domain. Let
+# Xray match the domain before the China IP rule. Both nft shortcuts
+# otherwise bypass Xray entirely, even for an HTTP Host or TLS SNI match.
 set_options \
     'passwall2.@global[0].enabled=0' \
     'passwall2.@global[0].socks_enabled=0' \
@@ -107,6 +114,8 @@ set_options \
     'passwall2.rulenode.type=Xray' \
     'passwall2.rulenode.protocol=_shunt' \
     'passwall2.rulenode.default_node=_direct' \
+    'passwall2.rulenode.write_ipset_direct=0' \
+    'passwall2.rulenode.enable_geoview_ip=0' \
     'passwall2.rulenode.shunt_group=AX6000' \
     'passwall2.rulenode.ax6000_private=_direct' \
     'passwall2.rulenode.ax6000_cn=_direct' \

@@ -98,7 +98,8 @@ Artifact / Release 分发三个独立归档：stock 正式固件、ubootmod 正�
 最终 `final.config`、包 manifest、上游 buildinfo、`capacity.json`、镜像内配置执行的 `runtime.json`、
 原始 `upstream-sha256sums` 和包含附加文件的 `SHA256SUMS`。
 本地构建还记录配置仓库提交、工作树改动状态和输入摘要，便于核对提交前编译的产物。
-运行报告绑定镜像与测试文件系统的 SHA-256。正式镜像还要核对 ARM64 程序实际报告的 Xray、V2Ray plugin、MosDNS 版本和 nftables 模块。
+运行报告绑定镜像与测试文件系统的 SHA-256，`passwall2_shunt` 记录实测分流选项。
+正式镜像还要核对 ARM64 程序实际报告的 Xray、V2Ray plugin、MosDNS 版本和 nftables 模块。
 先校验归档顶层清单，解压后再次 `sha256sum -c SHA256SUMS`；原始上游清单仅供追溯，
 其中未分发的文件可用 `--ignore-missing` 跳过。
 stock 按 30 MiB / 80 MiB 分区保留至少 8 MiB 逻辑数据容量；ubootmod 按 122.5 MiB UBI，
@@ -129,6 +130,7 @@ stock 按 30 MiB / 80 MiB 分区保留至少 8 MiB 逻辑数据容量；ubootmod
 ```
 
 服务测试需要 Docker 能直接运行 ARM64 程序（如已启用 ARM64 binfmt 的 Docker Desktop）。
+测试使用本地样例检查五类节点导入和 Xray 配置生成，模拟的旧订阅偏好为 Sing-box。
 两个附加测试均使用 `--network none` 并核对镜像根文件系统摘要。编译主流程使用 QEMU/proot，无需注册 binfmt。
 也可单独使用 `./scripts/ci-local.sh stock` 或 `./scripts/ci-local.sh recovery` 重编一个目标。
 补齐三种产物后再打包；源码不一致时会拒绝混包。默认 8 路并发，可通过 `BUILD_JOBS` 调整。
@@ -201,6 +203,13 @@ PassWall 2 的上游配置含 `passwall2.github:1080` 示例节点，本项目�
 | 未命中流量 | TCP / UDP 默认均直连，不是默认全代理 |
 | 防火墙后端 | firewall4 / nftables，`prefer_nft=1` |
 
+**同一 IP 可能承载多个域名。** 项目分流节点关闭“直连 DNS 解析结果写入到 IPSet”和“开启 GeoIP 数据解析”
+（`write_ipset_direct=0`、`enable_geoview_ip=0`）。这两项在防火墙提前放行整个 IP，可能导致 GFW 域名绕过 Xray。
+Xray 内部仍使用 GeoIP 和 GeoSite。保留配置升级会重新应用这两个选项，其他自建分流节点不受影响。
+
+开启代理时，更多连接需要交给 Xray，CPU 负载可能增加，国内直连吞吐需实机验证。
+流量卸载开关保持启用。域名分流依赖可识别的域名信息，纯 IP、加密客户端问候（ECH）等场景需另测。
+
 旧 `udp_proxy_mode=disable` 指的是**未命中规则的默认策略**，不是禁止所有 UDP 代理；
 本项目保留 GFW 名单命中 UDP 的行为。规则数据现使用打包的 GeoSite `gfw` 分类，
 来源与旧文本 GFW 名单不同，不保证逐域名完全相同。`dns_mode`、`use_gfw_list`、`chn_list`、
@@ -209,7 +218,8 @@ PassWall 2 的上游配置含 `passwall2.github:1080` 示例节点，本项目�
 ### 启用代理
 
 1. 在 **服务 → PassWall 2 → 节点列表** 添加或订阅支持 Xray 的真实节点。新装时，基本设置可能显示“没有可用节点”，
-   此时主开关保持关闭。不要直接复制整个旧 `/etc/config/passwall`。
+   此时主开关保持关闭。旧的 Sing-box 节点不会自动转换，请先备份，按协议重新导入支持 Xray 的节点。
+   不要直接复制整个旧 `/etc/config/passwall`。
 2. 回到 **基本设置**，确认主节点是 **Xray 分流 [AX6000 GFW]**。打开 **分流规则**，
    将 **GFW proxy - select a real node** 这一行的出站改为真实节点。私网、国内和默认出站保持直连。
 3. 保存后再打开 PassWall 2 主开关。直接将主节点换成普通代理节点会改变上述分流策略。
@@ -231,8 +241,8 @@ API 仅监听 `127.0.0.1:9091`。错误日志写入 `/var/log/mosdns.log`，按 
 
 ### 其他配置冲突检查
 
-- 保留软硬件流量卸载：FW4 在 forward 链加速转发流量，REDIRECT/TPROXY 接管的流量走本地代理，
-  不能仅因存在代理就认定必须关闭卸载；实际硬件效果仍待实机验证。
+- 保留软硬件流量卸载。FW4 在 forward 链加速转发流量，REDIRECT/TPROXY 接管的流量走本地代理。
+  初始化移除 PassWall 2 因兼容链接 `/sbin/fw3` 误加的 `reload` 选项，保留其防火墙 include。
 - 保留 UPnP 包及上游默认配置，不擅自启用服务；没有发现必须卸载它的源码级冲突。
   ttyd 仅绑定 LAN，按用户选择使用 `/bin/login -f root` 自动登录；其访问权限见上文。
 - Argon 背景保留项只追加一次，即使原 `/etc/sysupgrade.conf` 最后一行没有换行，也不会合并破坏旧保留项。

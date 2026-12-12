@@ -135,6 +135,10 @@ exec /sbin/uci.real "$@"
     require(run('head -c 4 /tmp/format-probe').stdout == 'UBI#', 'head')
     quick = '--quick' in sys.argv[3:]
     failed = check_defaults(run, root, ttyd_present, quick)
+    shunt = {}
+    if ttyd_present:
+        for key in ('type', 'protocol', 'write_ipset_direct', 'enable_geoview_ip'):
+            shunt[key] = run('uci get passwall2.rulenode.' + key).stdout.strip()
     # A random password in the disposable fixture prevents Dropbear's stock
     # empty-root-password exception from making a key-login test meaningless.
     hashed = subprocess.check_output(['openssl', 'passwd', '-6', '-stdin'],
@@ -262,6 +266,7 @@ exec /sbin/uci.real "$@"
                                          'dhcp_limit': int(run('uci get dhcp.lan.limit').stdout.strip())},
                                  'quick': quick,
                                  'binary_versions': versions,
+                                 'passwall2_shunt': shunt,
                                  'mosdns': dns,
                                  'defaults': 'LAN AP selection, saved PSK, idempotence, NTP and DHCP',
                                  'bindings': 'init commands checked with and without LAN (simulated netifd/procd)',
