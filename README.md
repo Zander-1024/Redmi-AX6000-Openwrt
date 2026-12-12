@@ -131,7 +131,9 @@ stock 按 30 MiB / 80 MiB 分区保留至少 8 MiB 逻辑数据容量；ubootmod
 
 服务测试需要 Docker 能直接运行 ARM64 程序（如已启用 ARM64 binfmt 的 Docker Desktop）。
 测试使用本地样例检查五类节点导入和 Xray 配置生成，模拟的旧订阅偏好为 Sing-box。
-两个附加测试均使用 `--network none` 并核对镜像根文件系统摘要。编译主流程使用 QEMU/proot，无需注册 binfmt。
+两个附加测试均使用 `--network none` 并核对镜像根文件系统摘要。本地 Docker 编译主流程仍使用 QEMU/PRoot，无需注册 binfmt。
+GitHub 托管构建机使用 Ubuntu 自带的 QEMU ARM64 解释器和 binfmt，在独立网络、挂载和进程空间内执行镜像检查。
+只在验证时提供回环接口与临时终端，不接入宿主的块设备。两条路径使用同一份 UCI、失败重试与登录测试。
 也可单独使用 `./scripts/ci-local.sh stock` 或 `./scripts/ci-local.sh recovery` 重编一个目标。
 补齐三种产物后再打包；源码不一致时会拒绝混包。默认 8 路并发，可通过 `BUILD_JOBS` 调整。
 完整首次构建可能持续数小时，后两种布局会复用同一锁定源码、下载和大部分编译缓存。

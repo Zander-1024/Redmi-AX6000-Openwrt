@@ -64,7 +64,13 @@ jobs:
             python3-setuptools python3-dev libelf-dev rsync swig unzip \
             zlib1g-dev file wget curl ca-certificates subversion time jq \
             squashfs-tools u-boot-tools device-tree-compiler qemu-user-static proot shellcheck \
-            python3-websocket openssh-client bsdextrautils patch
+            python3-websocket openssh-client bsdextrautils patch iproute2 util-linux
+          # After chroot the kernel needs an interpreter pinned at registration.
+          if ! grep -q '^flags: .*F' /proc/sys/fs/binfmt_misc/qemu-aarch64; then
+            sudo systemctl restart systemd-binfmt
+          fi
+          grep '^flags: .*F' /proc/sys/fs/binfmt_misc/qemu-aarch64
+          sudo -n unshare --mount --net --pid --fork --kill-child --mount-proc ip link set lo up
           sudo apt-get clean
           sudo timedatectl set-timezone "$TZ"
           sudo mkdir -p /workdir
@@ -96,6 +102,7 @@ jobs:
           OPENWRT_TREE: /workdir/openwrt
           BUILD_OUTPUT: ${{ github.workspace }}/firmware
           BUILD_JOBS: '8'
+          AX6000_RUNTIME: binfmt
         run: |
           # Same driver as Docker; each profile has its own resolved config,
           # manifest, identity checks, partition gate and provenance.

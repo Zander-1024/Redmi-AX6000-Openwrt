@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Verify the target, run the embedded defaults and publish one clean profile."""
 import json
+import os
 import shutil
 import struct
 import subprocess
@@ -61,7 +62,9 @@ def recovery_root(image, work, rootfs, report):
         if (initrd / name).exists() or (initrd / name).is_symlink():
             raise ValueError(f'Unexpected file in recovery: {name}')
     # Repack only for the common QEMU harness. All files come from the FIT.
-    subprocess.run(['mksquashfs', str(initrd), str(rootfs), '-noappend', '-no-progress',
+    # The unprivileged CPIO extraction otherwise leaks the runner UID into
+    # /etc/dropbear and prevents a real guest key login in the test chroot.
+    subprocess.run(['mksquashfs', str(initrd), str(rootfs), '-noappend', '-no-progress', '-all-root',
                     '-processors', '1', '-comp', 'gzip'], check=True, stdout=subprocess.DEVNULL)
 
 
@@ -95,8 +98,18 @@ with tempfile.TemporaryDirectory() as temp, staging(output) as stage:
             embedded = subprocess.check_output(['unsquashfs', '-cat', str(rootfs), name])
             if embedded != overlay.read_bytes():
                 raise ValueError(f'Image overlay mismatch: {name}')
-    subprocess.run([sys.executable, str(REPO / 'scripts/verify-runtime.py'),
-                    str(rootfs), str(stage / 'runtime.json')], check=True)
+    runtime_file = stage / 'runtime.json'
+    command = [sys.executable, '-EsB', str(REPO / 'scripts/verify-runtime.py'), str(rootfs), str(runtime_file)]
+    if os.environ.get('AX6000_RUNTIME') == 'binfmt':
+        # Only the hosted job requests this backend. Keep the report owned by
+        # the builder and give the verifier a private network with loopback.
+        if os.environ.get('GITHUB_ACTIONS') != 'true':
+            raise ValueError('The privileged binfmt launcher is reserved for hosted CI')
+        runtime_file.touch(exist_ok=False)
+        command = ['sudo', '-n', 'unshare', '--mount', '--net', '--pid', '--fork', '--kill-child',
+                   '--mount-proc', '/bin/sh', '-ec', 'ip link set lo up; exec "$@"', 'runtime',
+                   *command, '--binfmt']
+    subprocess.run(command, check=True)
     if sources() != revisions:
         raise ValueError('Build inputs changed during validation')
     for name in upstream:

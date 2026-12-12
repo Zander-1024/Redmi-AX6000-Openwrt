@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Execute image BusyBox/UCI and first-boot scripts under user-mode QEMU/proot.
+"""Execute image BusyBox/UCI and first-boot scripts under user-mode QEMU.
 
 Fixtures stand in for board-generated config only. They do not prove radio or WAN.
 """
+import contextlib
 import json
 import os
 import pty
@@ -17,11 +18,37 @@ from pathlib import Path
 
 from runtime_checks import check_defaults, check_mosdns, check_proxy_components, require
 
+
+def guest_command(root, stack):
+    if '--binfmt' not in sys.argv[3:]:
+        return ['proot', '-0', '-r', str(root), '-b', '/dev', '-b', '/proc', '-w', '/',
+                '-q', '/usr/bin/qemu-aarch64-static', '/bin/sh', '-c']
+
+    # Only the CI launcher enters this mode, in a private mount and network
+    # namespace. Use a private PTY filesystem and no host block devices.
+    require(os.geteuid() == 0 and {name for _, name in socket.if_nameindex()} == {'lo'},
+            'binfmt test requires an isolated network namespace')
+    subprocess.run(['mount', '-t', 'tmpfs', '-o', 'mode=755,nosuid,noexec', 'tmpfs', str(root / 'dev')], check=True)
+    stack.callback(subprocess.run, ['umount', str(root / 'dev')], check=True)
+    for name in ('null', 'zero', 'random', 'urandom', 'tty'):
+        device = (Path('/dev') / name).stat()
+        os.mknod(root / 'dev' / name, device.st_mode, device.st_rdev)
+    pts = root / 'dev/pts'
+    pts.mkdir()
+    (root / 'dev/ptmx').symlink_to('pts/ptmx')
+    (root / 'proc').mkdir(exist_ok=True)
+    subprocess.run(['mount', '-t', 'devpts', '-o', 'newinstance,ptmxmode=0666,mode=620',
+                    'devpts', str(pts)], check=True)
+    stack.callback(subprocess.run, ['umount', str(pts)], check=True)
+    return ['unshare', '--pid', '--fork', '--kill-child', '--mount-proc=' + str(root / 'proc'),
+            'setpriv', '--no-new-privs', '--bounding-set=-all,+sys_chroot,+setuid,+setgid,+dac_override,+chown,+fowner',
+            'chroot', str(root), '/bin/sh', '-c']
+
+
 image, report = Path(sys.argv[1]), Path(sys.argv[2])
-with tempfile.TemporaryDirectory(prefix='ax6000-runtime-') as temp:
+with tempfile.TemporaryDirectory(prefix='ax6000-runtime-') as temp, contextlib.ExitStack() as stack:
     root = Path(temp) / 'root'
-    # /dev comes from the explicit proot bind below; do not create device nodes
-    # as an unprivileged build user. Other extraction errors remain fatal.
+    # The test runner supplies /dev. All other extraction errors remain fatal.
     subprocess.run(['unsquashfs', '-no-progress', '-processors', '1', '-d', str(root),
                     '-excludes', str(image), 'dev'],
                    check=True, stdout=subprocess.DEVNULL)
@@ -111,9 +138,9 @@ fi
 exec /sbin/uci.real "$@"
 """)
     uci.chmod(0o755)
-    env = dict(os.environ, PROOT_NO_SECCOMP='1')
-    prefix = ['proot', '-0', '-r', str(root), '-b', '/dev', '-b', '/proc', '-w', '/',
-              '-q', '/usr/bin/qemu-aarch64-static', '/bin/sh', '-c']
+    # Keep runner paths, credentials and build variables out of the guest.
+    env = {'PATH': '/usr/sbin:/usr/bin:/sbin:/bin', 'HOME': '/root', 'LANG': 'C', 'PROOT_NO_SECCOMP': '1'}
+    prefix = guest_command(root, stack)
 
     def run(command, success=True):
         result = subprocess.run(prefix + [command], env=env, capture_output=True, text=True, timeout=90)
@@ -260,7 +287,7 @@ exec /sbin/uci.real "$@"
                 ws.close()
         finally:
             stop_service(ttyd)
-    report.write_text(json.dumps({'image_binaries': 'BusyBox and UCI via QEMU/proot',
+    report.write_text(json.dumps({'image_binaries': 'BusyBox and UCI via QEMU',
                                  'lan': {'ipaddr': run('uci get network.lan.ipaddr').stdout.strip(),
                                          'dhcp_start': int(run('uci get dhcp.lan.start').stdout.strip()),
                                          'dhcp_limit': int(run('uci get dhcp.lan.limit').stdout.strip())},
