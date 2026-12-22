@@ -193,7 +193,7 @@ stock 使用 NMBM，官方 ubootmod 使用更大的原始 NAND UBI，格式化�
 ## 依据
 
 - [OpenWrt 官方机型安装与救砖说明](https://openwrt.org/toh/xiaomi/redmi_ax6000#installing_openwrt_u-boot_layout)
-- [锁定 stock DTS](https://github.com/openwrt/openwrt/blob/64900e756efa667774214f9c6b17c113222e01f7/target/linux/mediatek/dts/mt7986a-xiaomi-redmi-router-ax6000-stock.dts)
-- [锁定 ubootmod DTS](https://github.com/openwrt/openwrt/blob/64900e756efa667774214f9c6b17c113222e01f7/target/linux/mediatek/dts/mt7986a-xiaomi-redmi-router-ax6000-ubootmod.dts)
-- [锁定镜像生成规则](https://github.com/openwrt/openwrt/blob/64900e756efa667774214f9c6b17c113222e01f7/target/linux/mediatek/image/filogic.mk)
-- [锁定官方 U-Boot 的地址、文件名与恢复逻辑](https://github.com/openwrt/openwrt/blob/64900e756efa667774214f9c6b17c113222e01f7/package/boot/uboot-mediatek/patches/431-add-xiaomi_redmi-ax6000.patch)
+- [锁定 stock DTS](https://github.com/openwrt/openwrt/blob/9b2171e9c4934faed2e074f9075c26686b55b505/target/linux/mediatek/dts/mt7986a-xiaomi-redmi-router-ax6000-stock.dts)
+- [锁定 ubootmod DTS](https://github.com/openwrt/openwrt/blob/9b2171e9c4934faed2e074f9075c26686b55b505/target/linux/mediatek/dts/mt7986a-xiaomi-redmi-router-ax6000-ubootmod.dts)
+- [锁定镜像生成规则](https://github.com/openwrt/openwrt/blob/9b2171e9c4934faed2e074f9075c26686b55b505/target/linux/mediatek/image/filogic.mk)
+- [锁定官方 U-Boot 的地址、文件名与恢复逻辑](https://github.com/openwrt/openwrt/blob/9b2171e9c4934faed2e074f9075c26686b55b505/package/boot/uboot-mediatek/patches/431-add-xiaomi_redmi-ax6000.patch)

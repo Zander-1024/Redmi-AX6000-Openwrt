@@ -1,7 +1,7 @@
 # Trusted source revisions. Update deliberately; builds never follow moving branches.
 OPENWRT_URL=https://github.com/openwrt/openwrt.git
-OPENWRT_REF=v25.12.6
-OPENWRT_COMMIT=64900e756efa667774214f9c6b17c113222e01f7
+OPENWRT_REF=v25.12.7
+OPENWRT_COMMIT=9b2171e9c4934faed2e074f9075c26686b55b505
 PASSWALL2_URL=https://github.com/Openwrt-Passwall/openwrt-passwall2.git
 PASSWALL2_REF=26.12.1-1
 PASSWALL2_COMMIT=73964c0cc6e7adddfa96a728515c5a7eb936dd0c

@@ -1,6 +1,6 @@
 # Redmi AX6000 OpenWrt
 
-适用于 **MediaTek Redmi Router AX6000（RB06）**。基于 OpenWrt 25.12.6，PassWall 2 使用 Xray。
+适用于 **MediaTek Redmi Router AX6000（RB06）**。基于 OpenWrt 25.12.7，PassWall 2 使用 Xray。
 [下载正式发布](https://github.com/Zander-1024/Redmi-AX6000-Openwrt/releases/latest) ·
 [优化计划与测试数据](docs/optimization.md) · [首次启动](#首次启动与无网线初始化) ·
 [配置代理](#启用代理) · [设备验收](#设备验收清单)。
@@ -34,16 +34,16 @@ tar -xzf ax6000-ubootmod.tar.gz -C ax6000-ubootmod &&
 ## 版本与依赖
 
 [`sources.lock`](sources.lock) 固定上游版本，采用正式稳定版自带的五组官方 feeds。
-表中列出 2026-12-13 核对的版本。两个正式归档的 `build-sources.json` 和 manifest 记录实际提交和软件包。
+表中列出 2026-12-22 核对的版本。安全修复与实机核对见[安全升级说明](docs/security-25.12.7.md)。两个正式归档的 `build-sources.json` 和 manifest 记录实际提交和软件包。
 
 | 来源 | 版本或主要组件 | 锁定提交 |
 | --- | --- | --- |
-| [OpenWrt](https://github.com/openwrt/openwrt/releases/tag/v25.12.6) | 25.12.6，内核 6.12.112 | `64900e756efa667774214f9c6b17c113222e01f7` |
+| [OpenWrt](https://github.com/openwrt/openwrt/releases/tag/v25.12.7) | 25.12.7，内核 6.12.122 | `9b2171e9c4934faed2e074f9075c26686b55b505` |
 | [PassWall 2](https://github.com/Openwrt-Passwall/openwrt-passwall2/releases/tag/26.12.1-1) | 26.12.1-1 | `73964c0cc6e7adddfa96a728515c5a7eb936dd0c` |
 | [PassWall packages](https://github.com/Openwrt-Passwall/openwrt-passwall-packages/commit/21737c8705fee0f8deaf95acc024fce5038b68cd) | Xray 26.11.9、Hysteria 2.14.0、V2Ray plugin 5.57.0、Geoview 0.2.9 | `21737c8705fee0f8deaf95acc024fce5038b68cd` |
 | [MosDNS](https://github.com/sbwml/luci-app-mosdns/commit/a8a6caffe04167dbb17407a63463eb4ce7243873) | 核心 5.3.4-r15、LuCI 1.7.15-r1、geo2txt 1.0.1 | `a8a6caffe04167dbb17407a63463eb4ce7243873` |
 | [Argon](https://github.com/jerrykuku/luci-theme-argon/releases/tag/v3.2.1) | 3.2.1，已集成设置界面 | `2d62d7f50fbb7c2d9bac7c1065fed5b0661e0658` |
-| [官方 packages](https://github.com/openwrt/packages/tree/093d551675b1119a06ef224d419905e8d6b2af1a) | V2Ray core 5.53.0、nlbwmon 2025.06.02、wget-ssl 1.25.0 | `093d551675b1119a06ef224d419905e8d6b2af1a` |
+| [官方 packages](https://github.com/openwrt/packages/tree/68f46d5b72031fee03fb43cce1ec09899c4e7dc2) | ddns-scripts 2.8.7-r3、V2Ray core 5.53.0、nlbwmon 2025.06.02、wget-ssl 1.25.0 | `68f46d5b72031fee03fb43cce1ec09899c4e7dc2` |
 
 PassWall 2 仅选择 `Basic_Core_Xray`，未打包 Sing-box。保留独立 Hysteria、V2Ray core 和 plugin，
 V2Ray 独立服务维持上游禁用默认值。GeoIP / GeoSite 数据版本为 `202612100020` / `202612102204`。
@@ -57,7 +57,7 @@ Argon 新版依赖 `wget-ssl`，同时引入 `libpcre2`，无需新增常驻服�
 ## 家庭路由器资源预算
 
 该机型为 [512 MiB RAM、128 MiB NAND](https://openwrt.org/toh/hwdata/xiaomi/xiaomi_redmi_ax6000)。
-以下为本地完整镜像结果。逻辑余量已扣除 UBI 元数据和整片 NAND 的坏块预算，实机还要考虑 UBIFS 和实际坏块。
+以下为 25.12.6 的历史构建基线，不代表 25.12.7 实测。新镜像以对应归档的 `capacity.json` 为准。逻辑余量已扣除 UBI 元数据和整片 NAND 的坏块预算，实机还要考虑 UBIFS 和实际坏块。
 
 | 布局 | sysupgrade | 逻辑数据余量 | 最低门槛 |
 | --- | ---: | ---: | ---: |
