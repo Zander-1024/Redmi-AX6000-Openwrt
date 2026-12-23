@@ -69,7 +69,7 @@ Argon 新版依赖 `wget-ssl`，同时引入 `libpcre2`，无需新增常驻服�
 
 ## GitHub Actions 构建
 
-1. 合入或推送到 `main` 后，GitHub Actions 自动构建并上传校验通过的 Artifacts。不创建 Release，也不清理旧 Release。
+1. 合入或推送到 `main` 后，GitHub Actions 自动构建。全部验收通过后上传 Artifacts，并自动发布正式 Release。
 2. 需要发布时，在 Actions 选择 **Build OpenWrt** 手动运行；默认不启用 SSH 调试。
 3. 构建使用 `ubuntu-24.04`，checkout release 后校验 SHA；所有 Actions 固定完整提交。
 4. 两种正式固件及精简 recovery 的编译、manifest、校验和及独立分区容量检查全部成功后，才上传产物。
@@ -91,8 +91,8 @@ Artifact / Release 分发三个独立归档：stock 正式固件、ubootmod 正�
 可打开 `UPLOAD_BIN_DIR` 获取原始构建树产物；其中未分发的文件没有经过全部交付门禁。
 已移除 Cowtransfer/WeTransfer 远程脚本。Release tag 为
 `ax6000-passwall2-<release>-<UTC时间>-<run ID>-<run attempt>`，避免被重试覆盖。
-公开成功后保留最近三份非草稿、非预发布的 `ax6000-` Release，并删除对应 tag；
-不处理其他前缀或旧命名历史产物。运行记录清理单独授予 `actions: write`。
+公开成功后保留最近三份非草稿、非预发布的 `ax6000-passwall2-` Release，并删除被清理 Release 的对应 tag；
+不处理其他前缀或旧命名历史产物。main 的自动发布不删工作流运行记录；其他发布入口的运行记录清理单独授予 `actions: write`。
 
 各正式固件归档内含 `sources.lock`、实际源码 SHA 的 `build-sources.json`、输入 `requested.config`、
 最终 `final.config`、包 manifest、上游 buildinfo、`capacity.json`、镜像内配置执行的 `runtime.json`、

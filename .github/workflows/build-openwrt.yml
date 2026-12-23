@@ -21,8 +21,7 @@ permissions:
 env:
   UPLOAD_BIN_DIR: 'false'
   UPLOAD_FIRMWARE: 'true'
-  # Merging main builds and uploads Actions artifacts without publishing a Release.
-  UPLOAD_RELEASE: ${{ github.event_name != 'push' || github.ref_type == 'tag' }}
+  UPLOAD_RELEASE: 'true'
   TZ: Asia/Shanghai
 
 jobs:
@@ -164,7 +163,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ steps.tag.outputs.release_tag }}
         run: |
-          gh release edit "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --draft=false
+          gh release edit "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --draft=false --latest
           echo 'status=success' >> "$GITHUB_OUTPUT"
 
       - name: Retain three successful AX6000 releases
@@ -175,14 +174,14 @@ jobs:
           # Drafts include interrupted uploads. Only this workflow's published
           # prefix is eligible; preserve other releases and old naming schemes.
           gh api --paginate "repos/$GITHUB_REPOSITORY/releases" |
-            jq -rs 'add | map(select(.draft == false and .prerelease == false and (.tag_name | startswith("ax6000-")))) | sort_by(.created_at) | reverse | .[3:][] | .tag_name' > old-release-tags
+            jq -rs 'add | map(select(.draft == false and .prerelease == false and (.tag_name | startswith("ax6000-passwall2-")))) | sort_by(.created_at) | reverse | .[3:][] | .tag_name' > old-release-tags
           while IFS= read -r tag; do
             gh release delete "$tag" --repo "$GITHUB_REPOSITORY" --yes --cleanup-tag
           done < old-release-tags
 
   cleanup-runs:
     needs: build
-    if: success() && needs.build.outputs.published == 'success'
+    if: success() && needs.build.outputs.published == 'success' && !(github.event_name == 'push' && github.ref == 'refs/heads/main')
     runs-on: ubuntu-24.04
     permissions:
       actions: write
