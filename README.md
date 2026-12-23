@@ -69,8 +69,8 @@ Argon 新版依赖 `wget-ssl`，同时引入 `libpcre2`，无需新增常驻服�
 
 ## GitHub Actions 构建
 
-1. 将配置及脚本提交到自己的仓库。
-2. 在 Actions 选择 **Build OpenWrt**，手动运行；默认不启用 SSH 调试。
+1. 合入或推送到 `main` 后，GitHub Actions 自动构建并上传校验通过的 Artifacts。不创建 Release，也不清理旧 Release。
+2. 需要发布时，在 Actions 选择 **Build OpenWrt** 手动运行；默认不启用 SSH 调试。
 3. 构建使用 `ubuntu-24.04`，checkout release 后校验 SHA；所有 Actions 固定完整提交。
 4. 两种正式固件及精简 recovery 的编译、manifest、校验和及独立分区容量检查全部成功后，才上传产物。
    Release 先上传草稿，全部成功后公开；失败不会发布固件或清理旧 Release。
@@ -83,7 +83,7 @@ git tag "$build_tag" HEAD
 git push origin "$build_tag"
 ```
 
-tag 固定本次构建的配置提交；先提交并推送要构建的修改，再创建 tag。普通分支推送不触发此工作流。
+tag 固定本次构建的配置提交；先提交并推送要构建的修改，再创建 tag。除 `main` 外，普通分支推送不触发此工作流。
 该入口同样在全部门禁通过后自动发布 Release，并执行既有的三份 Release 保留策略。
 
 Artifact / Release 分发三个独立归档：stock 正式固件、ubootmod 正式固件、迁移与恢复包。

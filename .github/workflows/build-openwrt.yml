@@ -3,6 +3,7 @@ name: Build OpenWrt
 
 on:
   push:
+    branches: [main]
     tags: ['build-ax6000-*']
   repository_dispatch:
     types: [Source Code Update]
@@ -20,7 +21,8 @@ permissions:
 env:
   UPLOAD_BIN_DIR: 'false'
   UPLOAD_FIRMWARE: 'true'
-  UPLOAD_RELEASE: 'true'
+  # Merging main builds and uploads Actions artifacts without publishing a Release.
+  UPLOAD_RELEASE: ${{ github.event_name != 'push' || github.ref_type == 'tag' }}
   TZ: Asia/Shanghai
 
 jobs:
