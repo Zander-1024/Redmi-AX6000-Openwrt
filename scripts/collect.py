@@ -100,7 +100,9 @@ with tempfile.TemporaryDirectory() as temp, staging(output) as stage:
                 raise ValueError(f'Image overlay mismatch: {name}')
     runtime_file = stage / 'runtime.json'
     command = [sys.executable, '-EsB', str(REPO / 'scripts/verify-runtime.py'), str(rootfs), str(runtime_file)]
-    if os.environ.get('AX6000_RUNTIME') == 'binfmt':
+    if os.environ.get('AX6000_RUNTIME') == 'native-chroot':
+        command.append('--native-chroot')
+    elif os.environ.get('AX6000_RUNTIME') == 'binfmt':
         # Only the hosted job requests this backend. Keep the report owned by
         # the builder and give the verifier a private network with loopback.
         if os.environ.get('GITHUB_ACTIONS') != 'true':

@@ -20,14 +20,20 @@ from runtime_checks import check_defaults, check_mosdns, check_proxy_components,
 
 
 def guest_command(root, stack):
-    if '--binfmt' not in sys.argv[3:]:
+    native = '--native-chroot' in sys.argv[3:]
+    if not native and '--binfmt' not in sys.argv[3:]:
         return ['proot', '-0', '-r', str(root), '-b', '/dev', '-b', '/proc', '-w', '/',
                 '-q', '/usr/bin/qemu-aarch64-static', '/bin/sh', '-c']
 
-    # Only the CI launcher enters this mode, in a private mount and network
-    # namespace. Use a private PTY filesystem and no host block devices.
-    require(os.geteuid() == 0 and {name for _, name in socket.if_nameindex()} == {'lo'},
-            'binfmt test requires an isolated network namespace')
+    # CI uses a private namespace; the local collector runs with --network none.
+    # Docker's Linux VM may register disabled tunnel devices in each namespace.
+    interfaces = {name for _, name in socket.if_nameindex()}
+    if native:
+        interfaces = {name for name in interfaces
+                      if int((Path('/sys/class/net') / name / 'flags').read_text(), 16) & 1}
+    require(os.geteuid() == 0 and interfaces == {'lo'},
+            'chroot test requires an isolated network namespace with only loopback active')
+    # Use a private PTY filesystem and no host block devices.
     subprocess.run(['mount', '-t', 'tmpfs', '-o', 'mode=755,nosuid,noexec', 'tmpfs', str(root / 'dev')], check=True)
     stack.callback(subprocess.run, ['umount', str(root / 'dev')], check=True)
     for name in ('null', 'zero', 'random', 'urandom', 'tty'):
@@ -287,7 +293,9 @@ exec /sbin/uci.real "$@"
                 ws.close()
         finally:
             stop_service(ttyd)
-    report.write_text(json.dumps({'image_binaries': 'BusyBox and UCI via QEMU',
+    backend = ('native chroot' if '--native-chroot' in sys.argv[3:]
+               else 'binfmt chroot' if '--binfmt' in sys.argv[3:] else 'PRoot and QEMU')
+    report.write_text(json.dumps({'image_binaries': f'BusyBox and UCI via {backend}',
                                  'lan': {'ipaddr': run('uci get network.lan.ipaddr').stdout.strip(),
                                          'dhcp_start': int(run('uci get dhcp.lan.start').stdout.strip()),
                                          'dhcp_limit': int(run('uci get dhcp.lan.limit').stdout.strip())},

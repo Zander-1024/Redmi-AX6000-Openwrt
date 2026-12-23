@@ -22,10 +22,24 @@ case "$mode" in
     *) exit 2;;
 esac
 [[ "$jobs" =~ ^[1-9][0-9]*$ ]] || { echo 'BUILD_JOBS must be a positive integer' >&2; exit 2; }
+stage=${AX6000_STAGE:-full}
+case "$stage:$mode" in
+    full:*|compile:stock|compile:ubootmod|compile:recovery|collect:stock|collect:ubootmod|collect:recovery) ;;
+    *) echo 'Compile and collect stages require a single build profile' >&2; exit 2;;
+esac
+stamp="$(dirname "$tree")/ax6000-compiled"
 export CURL_OPTIONS="${CURL_OPTIONS:---speed-limit 1024 --speed-time 90}"
 inputs=$(PYTHONPATH="$src/scripts" python3 -c 'from artifacts import config_digest; print(config_digest())')
 # shellcheck source=../sources.lock
 source "$src/sources.lock"
+if [[ "$stage" == collect ]]; then
+    test "$(cat "$stamp")" = "$mode $inputs" ||
+        { echo 'No matching compiled profile and build-input fingerprint' >&2; exit 1; }
+    test "$(git -C "$tree" rev-parse HEAD)" = "$OPENWRT_COMMIT"
+    exec python3 "$src/scripts/collect.py" "$tree" "$mode" "$output/$mode" "$inputs"
+fi
+# A new compile invalidates any previous profile in this shared work tree.
+rm -f "$stamp"
 if [[ ! -d "$tree/.git" ]]; then
     git clone --depth=1 --branch "$OPENWRT_REF" "$OPENWRT_URL" "$tree"
 fi
@@ -44,7 +58,11 @@ for profile in "${modes[@]}"; do
     python3 "$src/scripts/verify-config.py" "$tree" "$profile"
     make download -j"$jobs"
     make -j"$jobs" || make -j1 V=s
-    python3 "$src/scripts/collect.py" "$tree" "$profile" "$output/$profile" "$inputs"
+    if [[ "$stage" == compile ]]; then
+        printf '%s %s\n' "$profile" "$inputs" >"$stamp"
+    else
+        python3 "$src/scripts/collect.py" "$tree" "$profile" "$output/$profile" "$inputs"
+    fi
 done
 if [[ "$mode" == all ]]; then
     python3 "$src/scripts/bundle.py" "$output"

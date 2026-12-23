@@ -79,7 +79,7 @@ while read -r type source url; do
 done < feeds.conf.default
 
 # OpenWrt defaults to Go 1.26.9. The pinned go.mod files require 1.27
-# and 1.26.11 respectively. Both can use the release's official Go 1.27.1.
+# and 1.26.11 respectively. Both use the pinned feed's Go 1.27.5.
 for package in xray-core v2ray-plugin; do
     recipe=feeds/passwall_packages/$package/Makefile
     case "$package" in

@@ -2,6 +2,9 @@
 import json
 import shlex
 
+# The Go version selected by golang1.27 in the pinned OpenWrt packages feed.
+PROXY_GO_VERSION = "go1.27.5"
+
 
 def require(condition, message):
     if not condition:
@@ -26,9 +29,9 @@ def check_proxy_components(run, root):
                 f'Missing {module} module or autoload entry')
     xray = run('xray version').stdout.splitlines()[0]
     plugin = run('v2ray-plugin -version').stdout.splitlines()
-    require(xray.startswith('Xray ') and '(go1.27.1 linux/arm64)' in xray,
+    require(xray.startswith('Xray ') and xray.endswith(f'({PROXY_GO_VERSION} linux/arm64)'),
             f'Unexpected Xray build: {xray}')
-    require(plugin[0].startswith('v2ray-plugin v') and '- go/version: go1.27.1' in plugin,
+    require(plugin[0].startswith('v2ray-plugin v') and f'- go/version: {PROXY_GO_VERSION}' in plugin,
             f'Unexpected v2ray-plugin build: {plugin}')
     return {'xray-core': xray.split()[1], 'v2ray-plugin': plugin[0].split()[1].removeprefix('v'),
             'mosdns': run('mosdns version').stdout.strip().removeprefix('v')}
